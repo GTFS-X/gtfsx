@@ -11,6 +11,20 @@ interface RouteNames {
   route_long_name?: string;
 }
 
+/**
+ * route_type for the route the editor creates for a flex zone: 3 (Bus).
+ *
+ * It used to be 715 (Demand and Response Bus Service, a Google extended route
+ * type). The MobilityData validator reports 715 as an out-of-range route_type,
+ * and NTD/RTAP reviewers asked agencies to change it, so a new zone's route now
+ * defaults to plain Bus. This is only the DEFAULT: 715 (and the other extended
+ * types) stay selectable in the route editor, and an imported 715 is kept as-is.
+ * Nothing identifies a flex route by its route_type; flex routes are found
+ * through the zone linkage (FlexZone.routeId, see findFlexZoneRoute and
+ * isFlexOnlyRoute).
+ */
+export const FLEX_DEFAULT_ROUTE_TYPE = 3;
+
 /** Long-name suffix used by the pre-715 naming scheme (see flexRouteNames). */
 const LEGACY_LONG_SUFFIX = ' (Flex)';
 
@@ -79,8 +93,8 @@ export function findFlexZoneRoute<T extends RouteNames & { route_id: string }>(
 
 /**
  * Create a flex zone and, if it doesn't already have a linked route, an
- * accompanying route in routes.txt (route_type = 715, Demand and Response
- * Bus Service). A flex zone IS a route conceptually; materializing it
+ * accompanying route in routes.txt (route_type = FLEX_DEFAULT_ROUTE_TYPE, Bus).
+ * A flex zone IS a route conceptually; materializing it
  * eagerly means the user sees it in the Routes list, the validator sees
  * it, and the export doesn't have to synthesize one at the last second.
  */
@@ -104,8 +118,8 @@ function createFlexZoneWithRouteNow(
       route_id: routeId,
       agency_id: state.agencies[0]?.agency_id || '',
       ...flexRouteNames(zone.name),
-      // Extended route type 715 — Demand and Response Bus Service.
-      route_type: 715,
+      // Bus (3), not extended 715: see FLEX_DEFAULT_ROUTE_TYPE.
+      route_type: FLEX_DEFAULT_ROUTE_TYPE,
       route_color: nextColor,
       route_text_color: getContrastTextColor(nextColor),
     });

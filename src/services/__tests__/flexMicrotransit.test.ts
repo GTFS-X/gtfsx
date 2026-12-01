@@ -118,7 +118,7 @@ describe('GTFS-Flex microtransit export', () => {
       expect(r.stop_id || '').toBe('');
     }
 
-    // booking_rules.txt + the synthesized 715 route.
+    // booking_rules.txt + the synthesized route (Bus, route_type 3).
     const booking = await rows(zip, 'booking_rules.txt');
     expect(booking).toHaveLength(1);
     expect(booking[0].booking_rule_id).toBe('fz-booking');
@@ -126,7 +126,7 @@ describe('GTFS-Flex microtransit export', () => {
     expect(booking[0].prior_notice_duration_min).toBe('60');
     const routes = await rows(zip, 'routes.txt');
     expect(routes).toHaveLength(1);
-    expect(routes[0].route_type).toBe('715');
+    expect(routes[0].route_type).toBe('3');
 
     // Re-import: zone, window, booking rule and service_id all survive.
     const back = await reimport();

@@ -206,7 +206,7 @@ const FLEX_STOPS = [
 /**
  * The canonical microtransit feed, spec-valid end to end: a polygon zone a rider
  * gets on and off inside (two stop_times records on one location_id, a window,
- * pickup/drop_off_type 2 + a booking rule, route_type 715), plus a stop-group
+ * pickup/drop_off_type 2 + a booking rule, route_type 3), plus a stop-group
  * zone with a prior-day booking rule.
  */
 async function buildFlexZip(): Promise<Buffer> {

@@ -126,7 +126,7 @@ describe('flex route naming', () => {
     const route = useStore.getState().routes.find((r) => r.route_id === zone.routeId)!;
     expect(route.route_long_name).toBe('Northside Dial-a-Ride');
     expect(route.route_short_name).toBe('');
-    expect(route.route_type).toBe(715);
+    expect(route.route_type).toBe(3);
 
     // …and the exported row carries no short name, so route_long_name can't
     // contain it (route_long_name_contains_short_name).

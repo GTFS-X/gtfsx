@@ -189,7 +189,7 @@ Full GTFS-Flex authoring is shipped (`src/store/flexSlice.ts`, `gtfsImport.ts` /
 - ✅ `location_groups.txt` + `location_group_stops.txt`. A zone may be polygon, group, or **mixed** (polygon + group on one trip = travel from a zone to a group).
 - ✅ `continuous_pickup` / `continuous_drop_off` (route-level + per-`stop_time` fields).
 - ✅ Additional service windows per zone (e.g. morning + evening shuttles); `safe_duration_factor` / `safe_duration_offset` on `trips.txt`.
-- ✅ `calendar_dates` exception handling; flex zones create a `route_type` 715 route (715, 1551, 1564 all selectable).
+- ✅ `calendar_dates` exception handling; flex zones create a `route_type` 3 (Bus) route; extended 715, 1551, 1564 stay selectable and imported values are kept. (Default was 715 until 2026-12; the MobilityData validator flags 715 and NTD/RTAP reviewers asked for 3.) Flex routes are identified by zone linkage, never by `route_type`.
 - ✅ Zone ↔ route ↔ service_id linkage preserved on round-trip; validation + pre-export checks for incomplete zones. Zones with no pickup window are skipped entirely on export (no orphan geometry or booking rules in the zip).
 - ✅ Per-`stop_time` continuous pickup/drop-off overrides surfaced in the timetable UI (flag icon in each stop header → popover; overrides the route default per stop, applied across the route's trips; round-trips through import/export).
 - 🔲 Import a GeoJSON boundary file as a zone (today a zone must be drawn, buffered, or arrive via a GTFS zip). Tracked as #56.

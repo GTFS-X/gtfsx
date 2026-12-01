@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import Papa from 'papaparse';
 import { useStore } from '../store';
-import { flexRouteNames } from '../components/flex/flexHelpers';
+import { FLEX_DEFAULT_ROUTE_TYPE, flexRouteNames } from '../components/flex/flexHelpers';
 import { bookingRuleIdOf, flexZoneHasGroup, type FlexZone } from '../store/flexSlice';
 import type { FareRule, Route, ShapePoint, Trip } from '../types/gtfs';
 import { exportableTranslations, translationCsvColumns } from './translations';
@@ -214,7 +214,7 @@ function materializeFlex(state: ReturnType<typeof useStore.getState>): FlexMater
           route_id: routeId,
           agency_id: defaultAgencyId,
           ...flexRouteNames(zone.name),
-          route_type: 715, // Demand and Response Bus Service
+          route_type: FLEX_DEFAULT_ROUTE_TYPE, // Bus (3), not extended 715
           route_color: '7C3AED',
           route_text_color: 'FFFFFF',
         });

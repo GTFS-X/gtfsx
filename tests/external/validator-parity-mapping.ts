@@ -398,12 +398,11 @@ export const TODO_MOBILITY_CODES: string[] = [
   'location_with_unexpected_stop_time',
 
   // ── Canonical rules we deliberately do NOT implement ───────────────────
-  // unexpected_enum_value fires on our flex routes' `route_type: 715` (verified
-  // against v8.0.1: fieldName "route_type", fieldValue 715). 715 = "Demand and
-  // Response Bus Service" in the Google extended route types, which is the
-  // correct value for a flex route; MobilityData v8's enum check only accepts
-  // the base 0-12 set. This is THEIR gap, not ours — do not "fix" it by
-  // downgrading 715 to 3.
+  // unexpected_enum_value fires on any extended route_type such as 715
+  // (verified against v8.0.1: fieldName "route_type", fieldValue 715).
+  // MobilityData v8's enum check only accepts the base 0-12 set. New flex
+  // routes default to 3 (Bus) since 2026-12 for that reason, but 715 / 1551 /
+  // 1564 remain valid user picks and imported values, so we don't flag them.
   'unexpected_enum_value',
   // Feed-level metadata hygiene our exporter doesn't populate (feed_info.txt
   // contact fields, short-name length). Not flex-specific.

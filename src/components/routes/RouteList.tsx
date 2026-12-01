@@ -36,7 +36,7 @@ export function RouteList() {
   // Quick text filter (short name / long name / description).
   const [text, setText] = useState('');
 
-  // Flex zones are materialized as routes (route_type 715, long-name-only —
+  // Flex zones are materialized as routes (long-name-only —
   // see flexRouteNames) so they export cleanly and the validator sees them,
   // but they're created/edited/deleted in the Flex Zones panel — keep them out
   // of the Routes list so they don't read as regular routes here. Only a

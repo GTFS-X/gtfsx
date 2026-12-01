@@ -92,7 +92,7 @@
         <li><strong>Create Stop Group.</strong> A named group of existing stops, used when the "zone" is really a list of allowed pickup/drop-off points rather than a free area. Exports as <code>location_groups.txt</code> + <code>location_group_stops.txt</code>.</li>
         <li><strong>Auto-generate from fixed routes.</strong> Buffer your existing bus routes by a configurable distance (default 0.75 mi) to produce a polygon zone. Useful for deviated fixed-route service where the deviation area is "X miles either side of the route."</li>
       </ul>
-      <p>Creating a zone also creates its paired route (<code>route_type</code> 715). You never add the route yourself.</p>
+      <p>Creating a zone also creates its paired route (<code>route_type</code> 3, Bus). You never add the route yourself.</p>
 
       <h2 id="configuring-a-zone">Configuring a zone</h2>
       <p>Click <strong>Details</strong> on a zone to open its configuration. The fields, by section:</p>
@@ -137,7 +137,7 @@
           </tr>
           <tr>
             <td>The paired route (created for you)</td>
-            <td><code>routes.txt</code>: <code>route_type</code> 715, Demand and Response Bus Service.</td>
+            <td><code>routes.txt</code>: <code>route_type</code> 3 (Bus) by default. You can change it in the route editor.</td>
           </tr>
         </tbody>
       </table>
@@ -151,7 +151,7 @@
         <li><strong>Click Details and set the service window.</strong> Under <strong>Service schedule</strong>, enter <code>Pickup start</code> (say <code>08:00:00</code>) and <code>Pickup end</code> (say <code>18:00:00</code>). These are free-text <code>HH:MM:SS</code> fields, and they are what makes the zone exportable.</li>
         <li><strong>Pick the service pattern.</strong> Choose the calendar the zone runs on (weekdays, weekends, a dates-only service). The flex trip is written against that <code>service_id</code>.</li>
         <li><strong>Fill in the booking rule.</strong> Under <strong>Booking</strong>, pick <strong>Real-time</strong>, <strong>Same-day</strong>, or <strong>Prior day</strong>. Same-day exposes <code>Min minutes ahead</code> (60, for "call an hour ahead"); Prior day exposes a day/time cutoff. Then set the booking phone, booking URL, info URL, and the rider message riders will actually read ("Call at least 1 hour before your pickup"). The phone and info URL are pre-filled from your agency record the first time you touch this section.</li>
-        <li><strong>Check the paired route.</strong> Open the <strong>Routes</strong> panel: the zone's route is in the <strong>Flex</strong> section, and its <strong>Route type</strong> reads <strong>Demand and Response Bus Service</strong> (<code>route_type</code> 715). Nothing to change, but the route color you set here is the color the zone is drawn in on the map.</li>
+        <li><strong>Check the paired route.</strong> Open the <strong>Routes</strong> panel: the zone's route is in the <strong>Flex</strong> section, and its <strong>Route type</strong> reads <strong>Bus</strong> (<code>route_type</code> 3). The extended type Demand and Response Bus Service (715) is still in the list if you want it, but the MobilityData validator reports it as an unexpected value and NTD reviewers have asked agencies to use 3. Nothing else to change, but the route color you set here is the color the zone is drawn in on the map.</li>
         <li><strong>Validate.</strong> Open <strong>Validation</strong> in the bottom bar and clear anything flagged. Errors block export.</li>
         <li><strong>Export GTFS.</strong> The export dialog's file list should now include <code>locations.geojson</code> (with your zone counted) and <code>booking_rules.txt</code>.</li>
       </ol>
@@ -159,11 +159,6 @@
       <figure>
         <img src="/assets/docs/flex-microtransit-zone-details.png" alt="The Flex Zones panel with a zone's Details open: pickup start and end times, a service pattern dropdown, and the booking section with booking type, minutes of notice, phone, URL and rider message." loading="lazy" />
         <figcaption>A microtransit zone's Details: the pickup window, the service pattern, and the booking rule. Booking phone and info URL are seeded from your agency record.</figcaption>
-      </figure>
-
-      <figure>
-        <img src="/assets/docs/flex-microtransit-route-type.png" alt="The Routes panel showing the flex zone's paired route with route type set to Demand and Response Bus Service, and the zone drawn on the map." loading="lazy" />
-        <figcaption>The paired route, created with the zone. Route type is Demand and Response Bus Service (<code>route_type</code> 715).</figcaption>
       </figure>
 
       <h3>What to look for in the zip</h3>
@@ -177,7 +172,7 @@ flex-zone-1752345678901-trip,2,flex-zone-1752345678901,08:00:00,18:00:00,2,2,fle
       <ul>
         <li><strong><code>locations.geojson</code> has one Feature for the zone</strong>, with <code>"id"</code> at the top level of the Feature (not inside <code>properties</code>), matching the <code>location_id</code> above. A zone you drew as three polygons is still one Feature, with a <code>MultiPolygon</code> geometry.</li>
         <li><strong><code>booking_rules.txt</code> has the zone's rule</strong>, and its <code>booking_rule_id</code> is what the two stop_times rows point at.</li>
-        <li><strong><code>routes.txt</code> carries <code>route_type</code> 715</strong> for the paired route, and <code>trips.txt</code> carries <code>safe_duration_factor</code> / <code>safe_duration_offset</code> if you set them.</li>
+        <li><strong><code>routes.txt</code> carries <code>route_type</code> 3</strong> (or whatever type you picked) for the paired route, and <code>trips.txt</code> carries <code>safe_duration_factor</code> / <code>safe_duration_offset</code> if you set them.</li>
       </ul>
 
       <h3>What Flex does not cover</h3>
@@ -190,7 +185,7 @@ flex-zone-1752345678901-trip,2,flex-zone-1752345678901,08:00:00,18:00:00,2,2,fle
       <p>Live availability and in-app booking are the domain of GOFS and GTFS-OnDemand, which are separate specifications from GTFS-Flex. Set expectations accordingly when you tell riders the service is "in the app": what they will see is the zone, the hours, the fare, and how to call.</p>
 
       <h2 id="paratransit-vs-microtransit">Paratransit and microtransit</h2>
-      <p>GTFS does not distinguish between them. The words "paratransit" and "microtransit" appear nowhere in the spec, whose only vocabulary for this is "demand-responsive". Both are encoded exactly the same way: a <code>locations.geojson</code> zone, stop_times rows carrying a pickup/drop-off window instead of times, a <code>booking_rules.txt</code> entry, and <code>route_type</code> 715. There is no paratransit-specific route type, and no flag anywhere that marks a zone as one or the other. That is why the feature setting is called <em>Demand response / paratransit</em> and this page calls it microtransit: they are the same machinery.</p>
+      <p>GTFS does not distinguish between them. The words "paratransit" and "microtransit" appear nowhere in the spec, whose only vocabulary for this is "demand-responsive". Both are encoded exactly the same way: a <code>locations.geojson</code> zone, stop_times rows carrying a pickup/drop-off window instead of times, a <code>booking_rules.txt</code> entry, and a paired route (Bus, <code>route_type</code> 3, by default). There is no paratransit-specific route type, and no flag anywhere that marks a zone as one or the other. That is why the feature setting is called <em>Demand response / paratransit</em> and this page calls it microtransit: they are the same machinery.</p>
       <p>What differs is convention, not fields:</p>
       <table>
         <thead>
@@ -227,7 +222,7 @@ flex-zone-1752345678901-trip,2,flex-zone-1752345678901,08:00:00,18:00:00,2,2,fle
         <li><code>locations.geojson</code>: polygon zones, <strong>one Feature per zone</strong>, carrying the id at the top level of the Feature (not in <code>properties</code>, which holds only <code>stop_name</code> and <code>stop_desc</code>). A zone drawn as several polygons is a single <code>MultiPolygon</code> Feature, because the stop_times rows reference the zone by one id.</li>
         <li><code>booking_rules.txt</code>: every booking rule referenced by an exported zone.</li>
         <li><code>location_groups.txt</code> + <code>location_group_stops.txt</code>: for stop-group zones.</li>
-        <li><code>routes.txt</code>: each zone's paired route, at <code>route_type</code> 715 (Demand and Response Bus Service).</li>
+        <li><code>routes.txt</code>: each zone's paired route, at <code>route_type</code> 3 (Bus) unless you changed it.</li>
         <li><code>trips.txt</code>: one flex trip per service window, plus <code>safe_duration_factor</code> / <code>safe_duration_offset</code> when set.</li>
         <li>Extended <code>stop_times.txt</code> columns: <code>location_id</code> (or <code>location_group_id</code>), <code>start_pickup_drop_off_window</code>, <code>end_pickup_drop_off_window</code>, <code>pickup_booking_rule_id</code>, <code>drop_off_booking_rule_id</code>. A flex trip gets <strong>two rows</strong>, with <code>pickup_type=2</code> and <code>drop_off_type=2</code> and no arrival or departure time. For a single-area zone both rows carry the same <code>location_id</code> (travel within one location requires two records); for a mixed polygon + stop-group zone, row 1 is the polygon and row 2 is the group.</li>
       </ul>
