@@ -192,6 +192,7 @@ export async function loadProject(projectId: string) {
     if (snapshot.projectId) state.setProjectId(snapshot.projectId);
     if (typeof snapshot.licenseSpdx === 'string') state.setLicenseSpdx(snapshot.licenseSpdx);
     if (typeof snapshot.mdbSourceId === 'number') state.setMdbSourceId(snapshot.mdbSourceId);
+    state.setDataMigrations(Array.isArray(snapshot.dataMigrations) ? snapshot.dataMigrations : []);
 
     // Seed the bulk-write trackers to the just-loaded references so the next
     // autosave doesn't needlessly rewrite stop_times/shapes we only just read.

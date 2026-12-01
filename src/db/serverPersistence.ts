@@ -135,6 +135,7 @@ export function resetStoreEntities() {
   state.setDismissedValidations([]);
   state.setLicenseSpdx(null);
   state.setMdbSourceId(null);
+  state.setDataMigrations([]);
 }
 
 /**
@@ -352,6 +353,9 @@ function applySnapshotToStoreInner(
   // absent/null key correctly leaves the feed with no import provenance rather
   // than leaking the previous project's mdb_source_id.
   if (typeof g('mdbSourceId') === 'number') state.setMdbSourceId(g('mdbSourceId') as number);
+  // One-time data-migration markers. Cleared above, so a snapshot saved before
+  // the key existed loads with none run (flexRouteTypeMigration).
+  if (Array.isArray(g('dataMigrations'))) state.setDataMigrations(g('dataMigrations') as string[]);
   // Older saved blobs may still carry a `visibilitySets` key (the removed
   // "Scenarios" feature). It's intentionally ignored here — unknown keys are
   // harmless and never re-applied. The `__variants` envelope key is likewise

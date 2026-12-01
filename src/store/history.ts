@@ -88,6 +88,15 @@ interface HistoryEntry {
    * neither deep-clones it nor re-runs per-row patches.
    */
   refs?: { before: Record<string, unknown>; after: Record<string, unknown> };
+  /** Set by historyTransaction's `onApply`: called after this entry is undone
+   *  or redone (e.g. so a one-time migration can remember it was reverted). */
+  onApply?: (direction: 'undo' | 'redo') => void;
+}
+
+export interface HistoryTransactionOptions {
+  /** Called after the recorded step is undone or redone. Not called for the
+   *  original run, nor when the transaction recorded nothing. */
+  onApply?: (direction: 'undo' | 'redo') => void;
 }
 
 /** Elements an entry's payload pins in memory: array-valued patch values count
@@ -193,7 +202,11 @@ export function runWithoutHistory<T>(fn: () => T): T {
  *
  * `label` names the step in the undo toast ("Undo: <label>").
  */
-export function historyTransaction<T>(label: string, fn: () => T): T {
+export function historyTransaction<T>(
+  label: string,
+  fn: () => T,
+  opts?: HistoryTransactionOptions,
+): T {
   if (suppressDepth > 0 || !bound) return fn();
   const before = bound.getState();
   suppressDepth += 1;
@@ -201,7 +214,7 @@ export function historyTransaction<T>(label: string, fn: () => T): T {
     return fn();
   } finally {
     suppressDepth -= 1;
-    recordTransaction(label, before, bound.getState());
+    recordTransaction(label, before, bound.getState(), opts?.onApply);
   }
 }
 
@@ -209,6 +222,7 @@ function recordTransaction(
   label: string,
   prev: Record<string, unknown>,
   next: Record<string, unknown>,
+  onApply?: (direction: 'undo' | 'redo') => void,
 ): void {
   const before: Record<string, unknown> = {};
   const after: Record<string, unknown> = {};
@@ -230,6 +244,7 @@ function recordTransaction(
     ts: Date.now(),
     weight: refsWeight(refs),
     refs,
+    onApply,
   });
 }
 
@@ -264,6 +279,7 @@ function applyEntry(entry: HistoryEntry, direction: 'undo' | 'redo'): void {
       bound!.setState(applyPatches(cur, direction === 'undo' ? entry.inverse : entry.patches), true);
     }
   });
+  entry.onApply?.(direction);
 }
 
 /** Clear both stacks — called when a different feed is imported/loaded so undo

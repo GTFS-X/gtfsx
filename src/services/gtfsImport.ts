@@ -9,6 +9,7 @@ import type { AdvancedFeature } from '../store/featuresSlice';
 import type { Calendar, CalendarDate, Translation } from '../types/gtfs';
 import { translationKey } from './translations';
 import { allServiceIds } from './serviceIds';
+import { CURRENT_DATA_MIGRATIONS } from './flexRouteTypeMigration';
 import {
   importGtfsZip,
   inspectGtfsZip,
@@ -121,6 +122,10 @@ function applyImportToStore(data: Awaited<ReturnType<typeof importGtfsZip>>) {
   // A freshly imported feed starts with nothing dismissed — validation
   // dismissals are per-feed, so the new feed surfaces every applicable rule.
   store.setDismissedValidations([]);
+  // An imported feed is taken as-is: the one-time on-open migrations are for
+  // feeds the editor itself wrote before a default changed, so mark them all as
+  // already run (e.g. an imported 715 flex route stays 715).
+  store.setDataMigrations([...CURRENT_DATA_MIGRATIONS]);
 }
 
 type ServiceDef = {

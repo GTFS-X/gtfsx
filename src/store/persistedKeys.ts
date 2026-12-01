@@ -43,6 +43,10 @@ export const SMALL_KEYS = [
   // licenseSpdx so an anonymous draft imported from MDB still carries its
   // source id after a reload and through the sign-in → server-migration flow.
   'mdbSourceId',
+  // One-time on-open data migrations already applied to this feed
+  // (services/flexRouteTypeMigration.ts). Persisted so they never re-run;
+  // NOT in HISTORY_KEYS, so undoing a migration's edit keeps the marker.
+  'dataMigrations',
 ] as const;
 
 /**

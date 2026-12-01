@@ -341,6 +341,22 @@ Design rationale is preserved in the decisions appendix of the archived
 
 ### Production — LIVE
 
+- **Flex routes default to route_type 3, plus a one-time 715 → 3 migration — LIVE 2026-12-01.**
+  New flex zones create their route as Bus (3) (`FLEX_DEFAULT_ROUTE_TYPE`), not
+  extended 715, which the MobilityData validator reports as `unexpected_enum_value`.
+  Opening a saved (unlocked, variant-free) feed runs
+  `services/flexRouteTypeMigration.ts` once: every 715 route that is flex-only
+  (exactly one zone's `routeId`, no regular trips: `flexOnlyRouteIds`) becomes 3,
+  as ONE undo step, with a dismissible notice offering Undo. Run-once marker:
+  the new persisted feed key `dataMigrations` (in `persistedKeys.ts`, NOT in
+  `HISTORY_KEYS`, so an undo keeps it), stamped even when nothing changed
+  (silently, without dirtying). A change leaves the feed dirty like the
+  route_stop repair on open; nothing autosaves. An undo is also remembered in
+  localStorage (`gb_flex_route_type_migration_undone`) for the undo-then-leave-
+  without-saving case. Imports are stamped as already migrated, so an imported
+  715 is kept. svt-demo's two flex routes republished at 3 the same day.
+  Client-only: no worker, D1 or plan change.
+
 - **Undo/analysis-staleness fixes — LIVE 2026-10-13** (`dc706e9`, 5 commits).
   Shape Simplify then Save is a single undo step (Save skips the write when the
   draw buffer already equals the store). Coverage, Title VI and Access results are

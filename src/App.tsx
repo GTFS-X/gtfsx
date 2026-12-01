@@ -15,6 +15,11 @@ import type { EmptyWorkingStateWarning } from './store/feedsSlice';
 import { NotFoundPage } from './components/misc/NotFoundPage';
 import { ConflictDialog } from './components/snapshots/ConflictDialog';
 import { Banner } from './components/ui/Banner';
+import { FlexRouteTypeNotice } from './components/flex/FlexRouteTypeNotice';
+import {
+  dismissFlexRouteTypeNotice,
+  runFlexRouteTypeMigration,
+} from './services/flexRouteTypeMigration';
 import { ImpersonationBanner } from './components/admin/ImpersonationBanner';
 import { RtBreakageDialog } from './components/distribution/RtBreakageDialog';
 import {
@@ -240,6 +245,10 @@ function ServerEditorRoute() {
         // (C3-19). false = dropped because it went stale.
         const applied = await loadProjectFromServer(proj.id, { isCurrent: () => !cancelled });
         if (cancelled || !applied) return;
+        // One-time on-open fix-up: flex routes still on extended route_type 715
+        // become 3 (Bus). A locked feed is a detached draft that can't be saved
+        // here, so it waits until it's opened unlocked.
+        if (!proj.locked) runFlexRouteTypeMigration();
         // Keeps the funnel denominator honest: an editor session that opened a
         // saved cloud feed did get a feed in front of the user, so it must not
         // be counted alongside "opened the editor and saw nothing".
@@ -271,6 +280,7 @@ function ServerEditorRoute() {
       if (localUnsub) localUnsub();
       setActiveServerProject(null);
       setRestoredBanner(null);
+      dismissFlexRouteTypeNotice();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slug, authChecked, currentUser]);
@@ -312,6 +322,7 @@ function ServerEditorRoute() {
         </Banner>
       )}
       {emptyWorkingState && <EmptyWorkingStateBanner warning={emptyWorkingState} />}
+      <FlexRouteTypeNotice />
       <div className="flex-1 min-h-0">
         <AppShell />
       </div>

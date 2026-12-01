@@ -24,6 +24,14 @@ export interface ProjectSlice {
   // only for genuine MDB imports (never guessed); see setMdbSourceId.
   mdbSourceId: number | null;
   /**
+   * Ids of the one-time, on-open data migrations already applied to this feed
+   * (see services/flexRouteTypeMigration.ts). Persisted with the feed so a
+   * migration never runs twice, but deliberately NOT undoable (not in
+   * HISTORY_KEYS): undoing a migration's edit must not make it eligible to run
+   * again. A snapshot saved before this key existed loads as [] (nothing run).
+   */
+  dataMigrations: string[];
+  /**
    * Bumped every time a feed is loaded into the editor (import, replace-import,
    * project open, snapshot apply, variant switch: every loadingFeed() path).
    * Session-only, never persisted. An anonymous replace-import keeps the same
@@ -57,6 +65,7 @@ export interface ProjectSlice {
   setProjectId: (id: string) => void;
   setLicenseSpdx: (value: string | null) => void;
   setMdbSourceId: (value: number | null) => void;
+  setDataMigrations: (ids: string[]) => void;
 }
 
 export const createProjectSlice: StateCreator<ProjectSlice, [['zustand/immer', never]], [], ProjectSlice> = (set) => ({
@@ -66,6 +75,7 @@ export const createProjectSlice: StateCreator<ProjectSlice, [['zustand/immer', n
   isDirty: false,
   licenseSpdx: null,
   mdbSourceId: null,
+  dataMigrations: [],
   feedLoadSeq: 0,
   setProjectName: (name) => set((state) => {
     if (state.projectName === name) return;
@@ -93,5 +103,8 @@ export const createProjectSlice: StateCreator<ProjectSlice, [['zustand/immer', n
     if (state.mdbSourceId === normalized) return;
     state.mdbSourceId = normalized;
     state.isDirty = true;
+  }),
+  setDataMigrations: (ids) => set((state) => {
+    state.dataMigrations = Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : [];
   }),
 });
