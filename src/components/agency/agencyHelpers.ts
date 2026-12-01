@@ -71,3 +71,14 @@ function supportedTimeZones(): string[] | null {
     return null;
   }
 }
+
+/**
+ * The store patch for an edit to the optional `agency_fare_url` field. A blank
+ * (or whitespace-only) box CLEARS the value — `undefined`, not `''` — so the
+ * exporter's `stripUIFields` drops it, and `agency.txt` loses the column
+ * entirely once no agency has a fare URL (toCSV takes the union of row keys).
+ */
+export function fareUrlPatch(value: string): Pick<Agency, 'agency_fare_url'> {
+  const trimmed = value.trim();
+  return { agency_fare_url: trimmed === '' ? undefined : trimmed };
+}

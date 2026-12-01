@@ -6,7 +6,7 @@ import { EmptyState } from '../ui/EmptyState';
 import { EditActions } from '../ui/EditActions';
 import { RailSubHeading, RailDivider } from '../ui/RailHeadings';
 import { US_TIMEZONES } from '../../utils/constants';
-import { agencyReferenceCount, newAgencyDraft, timezoneOptions } from './agencyHelpers';
+import { agencyReferenceCount, fareUrlPatch, newAgencyDraft, timezoneOptions } from './agencyHelpers';
 import type { Agency } from '../../types/gtfs';
 import { TranslationsEditor, type TranslationTarget } from '../translations/EntityTranslations';
 import { FeedInfoEditor } from './FeedInfoEditor';
@@ -189,6 +189,19 @@ export function AgencyEditor() {
         placeholder="https://..."
         required
       />
+      {/* agency_fare_url (optional). Styled like Agency URL (which has no format
+          check of its own, so neither does this). Clearing the box removes the
+          value, so export drops the column when no agency has one. */}
+      <FormField
+        label="Fare URL"
+        value={agency.agency_fare_url ?? ''}
+        onChange={(v) => updateAgencyAt(index, fareUrlPatch(v))}
+        placeholder="https://..."
+        containerClassName="mb-1"
+      />
+      <p className="mb-3 text-[11px] text-warm-gray leading-snug">
+        Optional. A page where riders can buy fares online. Leave blank if fares aren&rsquo;t sold online.
+      </p>
       <FormField label="Timezone" required>
         <select
           value={agency.agency_timezone || ''}

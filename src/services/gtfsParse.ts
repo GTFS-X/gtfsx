@@ -290,7 +290,9 @@ export async function importGtfsZip(file: File, onProgress?: ImportProgress): Pr
         agency_timezone: row.agency_timezone || 'America/New_York',
         agency_lang: row.agency_lang,
         agency_phone: row.agency_phone,
-        agency_fare_url: row.agency_fare_url,
+        // Blank → undefined, so an all-empty column isn't re-exported (export
+        // omits the column when no agency has a fare URL).
+        agency_fare_url: String(row.agency_fare_url ?? '').trim() || undefined,
         agency_email: row.agency_email,
         external_id: String(row.external_id ?? '').trim() || undefined,
         ...extra('agency.txt', row),
