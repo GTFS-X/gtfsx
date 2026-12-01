@@ -702,7 +702,10 @@ Design rationale is preserved in the decisions appendix of the archived
   `rt_breakage`/`agency_id_churn` gates; acks persist on `scheduled_publish`
   and the cron replays them). svt-demo carries a live example since
   2026-07-15 (`external_id: 99999`, license `CC0-1.0` — visible in its
-  `dmfr.json` and `feed_info.json`).
+  `dmfr.json` and `feed_info.json`, not inside the GTFS zip). The license lives in the
+  editor's feed state, so a snapshot saved without it publishes as "Not specified": the
+  2026-12-01 10:55 republish did exactly that, and it was restored the same day by saving
+  a license-only snapshot and publishing it.
 - **Free planning (live on prod since 2026-10-01; merged from `free-planning`, `8a9c831`).** GTFS·X
   stopped pursuing commercialization of the planning suite: `analysis_basic`,
   `analysis_title_vi`, `network_walksheds`, `access_isochrones` and `variants`
