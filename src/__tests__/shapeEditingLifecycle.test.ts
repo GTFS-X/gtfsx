@@ -4,11 +4,12 @@
  * The current model (post-2026-05-28 revision): edit_shape mode survives
  * tab + section changes. Save / Cancel buttons are anchored on the map
  * (next to the Editing Shape banner) so the user can navigate freely
- * without losing their work. trim_shape — a single-click action with no
- * in-progress state — still resets immediately when navigation fires.
+ * without losing their work. Line-edit sessions (Trim) hold only an
+ * unapplied draft and are cancelled when navigation fires.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useStore } from '../store';
+import { startLineEdit } from '../services/lineEdit';
 
 function resetStore() {
   const s = useStore.getState();
@@ -125,37 +126,35 @@ describe('Edit mode survives navigation (Save / Cancel live on the map)', () => 
   });
 });
 
-describe('Trim mode still resets immediately on navigation', () => {
-  it('routeDetailTab change off "shapes" clears trim_shape', () => {
+describe('A line-edit session (Trim) is cancelled on navigation', () => {
+  it('routeDetailTab change off "shapes" cancels it', () => {
     seedRoute();
     seedShape('s1', 'rA');
     const s = useStore.getState();
     s.setRouteDetailTab('shapes');
-    s.setEditingShapeId('s1');
-    s.setMapMode('trim_shape');
+    expect(startLineEdit('trim', 's1')).toBe(true);
 
     s.setRouteDetailTab('details');
 
     const after = useStore.getState();
     expect(after.routeDetailTab).toBe('details');
     expect(after.mapMode).toBe('select');
-    expect(after.editingShapeId).toBeNull();
+    expect(after.lineEdit).toBeNull();
   });
 
-  it('sidebarSection change off "routes" clears trim_shape', () => {
+  it('sidebarSection change off "routes" cancels it', () => {
     seedRoute();
     seedShape('s1', 'rA');
     const s = useStore.getState();
     s.setSidebarSection('routes');
-    s.setEditingShapeId('s1');
-    s.setMapMode('trim_shape');
+    expect(startLineEdit('trim', 's1')).toBe(true);
 
     s.setSidebarSection('agency');
 
     const after = useStore.getState();
     expect(after.sidebarSection).toBe('agency');
     expect(after.mapMode).toBe('select');
-    expect(after.editingShapeId).toBeNull();
+    expect(after.lineEdit).toBeNull();
   });
 });
 

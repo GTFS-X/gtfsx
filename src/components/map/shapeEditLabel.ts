@@ -6,6 +6,9 @@ import type { Route, Shape, Trip } from '../../types/gtfs';
  * route is found via the first trip that references the shape, else the
  * shape's draft `_route_id`.
  *
+ * The shape part is its name, else its first trip's headsign (what the Shapes
+ * list shows), else its id.
+ *
  * Fallbacks: omit the route if neither resolves; return null if nothing resolves (caller shows the generic "Editing
  * Shape" text). Names are truncated so the banner doesn't overflow.
  */
@@ -20,11 +23,13 @@ export function shapeEditLabel(
   const shape = shapes.find((s) => s.shape_id === editingShapeId);
   if (!shape) return null;
 
-  const shapeName = truncate(shape._name || shape.shape_id);
-
   // A drawn shape with no trip yet still belongs to its route via _route_id
   // (the same fallback RouteLayer and the route list use).
   const trip = trips.find((t) => t.shape_id === editingShapeId);
+
+  // Same name the Routes › Shapes list shows: the shape's own name, else its
+  // first trip's headsign (the list's placeholder), else the raw id.
+  const shapeName = truncate(shape._name || trip?.trip_headsign || shape.shape_id);
   const routeId = trip?.route_id ?? shape._route_id;
   const route = routeId ? routes.find((r) => r.route_id === routeId) : undefined;
   if (route) {

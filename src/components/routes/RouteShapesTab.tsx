@@ -9,6 +9,7 @@ import { simplifyShapePoints, SIMPLIFY_LEVELS } from '../../services/simplifySha
 import { duplicateShapePoints, duplicateShapeRouteLink } from '../../services/shapeHelpers';
 import { deriveRouteShapeIds } from '../../services/routeShapes';
 import { commitShapeGeometry } from '../../services/shapeEdit';
+import { cancelLineEdit, getLineEditTool, startLineEdit } from '../../services/lineEdit';
 import { describeRouteDistanceRecompute, recomputeRouteDistances } from './recomputeRouteDistances';
 import { computeShapePatterns } from '../ui/shapePatterns';
 import { estimateRunSecs, routeAvgSpeedMph, shapeLengthKm } from '../../services/timetableGen';
@@ -23,9 +24,9 @@ import { formatDistance, formatShortDistance, formatSpeed, kmToMeters } from '..
  *      with a "both directions have shapes" message once two were drawn).
  *   2. Per-shape Duplicate button — clones points + creates a stub trip
  *      so the new shape immediately appears in the list.
- *   3. Per-shape Trim button — prompts for start/end, then enters
- *      'trim_shape' map mode via the store's startTrimShape. MapView's click
- *      handler reads the store's trimTarget and rewrites the points.
+ *   3. Per-shape Trim button — opens the 'trim' line-edit tool
+ *      (services/lineEdit): pick the cut point and the side to keep on the
+ *      map, preview, then Done/Cancel in the map banner.
  */
 /** Write the window-global handoff flags MapView reads (see
  *  src/types/window.d.ts). Module-level so the component body doesn't mutate
@@ -73,7 +74,6 @@ export function RouteShapesTab() {
   const [confirmDeleteShapeId, setConfirmDeleteShapeId] = useState<string | null>(null);
   const [simplifyShapeId, setSimplifyShapeId] = useState<string | null>(null);
   const [warnEditShapeId, setWarnEditShapeId] = useState<string | null>(null);
-  const [trimPromptShapeId, setTrimPromptShapeId] = useState<string | null>(null);
   // Duplicate-shape options popover.
   const [dupPromptShapeId, setDupPromptShapeId] = useState<string | null>(null);
   const [dupReverse, setDupReverse] = useState(false);
@@ -86,8 +86,7 @@ export function RouteShapesTab() {
   const editingShapeId = useStore((s) => s.editingShapeId);
   const unitSystem = useStore((s) => s.unitSystem);
   const mapMode = useStore((s) => s.mapMode);
-  const trimTarget = useStore((s) => s.trimTarget);
-  const startTrimShape = useStore((s) => s.startTrimShape);
+  const lineEdit = useStore((s) => s.lineEdit);
   // Cross-component handoff: the RoutePopup's "Edit Shape" button writes a
   // shape id here and navigates the rail to Shapes; this tab runs its
   // normal handleEditShape on mount, which includes the dense-shape warning.
@@ -301,14 +300,6 @@ export function RouteShapesTab() {
     }
   };
 
-  // Trim button → picker asks start/end, then enters 'trim_shape' map mode.
-  // The target lives in the store (trimTarget) so the map banner can name the
-  // shape, RouteLayer can spotlight it, and Esc / Cancel can clear it.
-  const beginTrim = (shapeId: string, side: 'start' | 'end') => {
-    setTrimPromptShapeId(null);
-    startTrimShape(shapeId, side);
-  };
-
   return (
     <div className="mb-4">
       {mapMode === 'edit_shape' && (
@@ -422,10 +413,11 @@ export function RouteShapesTab() {
                         Duplicate
                       </button>
                       <button
-                        onClick={() => setTrimPromptShapeId(trimPromptShapeId === shape!.shape_id ? null : shape!.shape_id)}
-                        className={`px-2 py-1.5 rounded text-[11px] font-semibold transition-colors
-                          ${trimPromptShapeId === shape!.shape_id ? 'bg-coral-light text-coral' : 'bg-sand text-brown hover:bg-coral-light hover:text-coral'}`}
-                        title="Trim the start or end of this shape"
+                        onClick={() => startLineEdit('trim', shape!.shape_id)}
+                        disabled={mapMode === 'edit_shape'}
+                        className={`px-2 py-1.5 rounded text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed
+                          ${lineEdit?.tool === 'trim' && lineEdit.target.shapeId === shape!.shape_id ? 'bg-coral-light text-coral' : 'bg-sand text-brown hover:bg-coral-light hover:text-coral'}`}
+                        title="Cut this shape at a point and keep one side (previewed on the map)"
                       >
                         Trim
                       </button>
@@ -493,49 +485,23 @@ export function RouteShapesTab() {
                   </div>
                 )}
 
-                {/* Armed trim — mirrors the map banner so the rail also says
-                    which shape is being cut and offers a way out. */}
-                {mapMode === 'trim_shape' && trimTarget?.shapeId === shape!.shape_id && (
+                {/* Active line-edit tool on this shape — mirrors the map
+                    banner so the rail also says what's going on and offers
+                    a way out. */}
+                {lineEdit && lineEdit.target.shapeId === shape!.shape_id && (
                   <div
                     className="mx-3 mb-2 p-2 bg-coral-light border border-coral rounded-lg flex items-center gap-2"
-                    data-testid="trim-active-note"
+                    data-testid="line-edit-active-note"
                   >
                     <p className="flex-1 text-[11px] text-dark-brown">
-                      <strong>Trimming from {trimTarget.side}:</strong> click a point on the highlighted shape to cut. <kbd className="px-1 py-0.5 bg-white rounded text-[10px]">Esc</kbd> cancels.
+                      <strong>{getLineEditTool(lineEdit.tool).name} in progress</strong> on the map — finish with Done, or <kbd className="px-1 py-0.5 bg-white rounded text-[10px]">Esc</kbd> to cancel.
                     </p>
                     <button
-                      onClick={() => setMapMode('select')}
+                      onClick={cancelLineEdit}
                       className="px-2 py-1 bg-white text-brown rounded text-[11px] font-semibold border border-sand hover:bg-sand transition-colors"
                     >
                       Cancel
                     </button>
-                  </div>
-                )}
-
-                {/* Trim picker — appears when the user clicks Trim. Pick a side,
-                    then click a point on the shape on the map to set the cut. */}
-                {trimPromptShapeId === shape!.shape_id && (
-                  <div className="mx-3 mb-2 p-2 bg-cream border border-sand rounded-lg">
-                    <p className="text-[11px] text-dark-brown font-semibold mb-2">
-                      Which end of the shape do you want to trim?
-                    </p>
-                    <div className="flex gap-1">
-                      <button
-                        onClick={() => beginTrim(shape!.shape_id, 'start')}
-                        className="flex-1 px-2 py-1.5 bg-sand text-brown rounded text-[11px] font-semibold hover:bg-coral-light hover:text-coral transition-colors"
-                      >
-                        Trim from start
-                      </button>
-                      <button
-                        onClick={() => beginTrim(shape!.shape_id, 'end')}
-                        className="flex-1 px-2 py-1.5 bg-sand text-brown rounded text-[11px] font-semibold hover:bg-coral-light hover:text-coral transition-colors"
-                      >
-                        Trim from end
-                      </button>
-                    </div>
-                    <p className="mt-2 text-[10px] text-warm-gray">
-                      Then click a point on the shape on the map to set the cut.
-                    </p>
                   </div>
                 )}
 

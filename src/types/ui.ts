@@ -45,7 +45,8 @@ export type MapMode =
   | 'move_stop'
   | 'edit_vertices'
   | 'edit_shape'
-  | 'trim_shape'
+  /** A services/lineEdit session (trim, …) — see types/lineEdit.ts. */
+  | 'line_edit'
   | 'draw_flex_zone'
   | 'edit_flex_zone'
   | 'draw_fare_zone'

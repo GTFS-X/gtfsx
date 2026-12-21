@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand';
 import type { SidebarSection, BottomPanelTab, MapMode, StopPlacementMode, RouteDetailTab, StopDetailTab, CalendarDetailTab, StopAnalysisOverlay } from '../types/ui';
 import type { ProIntentAction } from '../services/proIntent';
+import type { LineEditSession } from '../types/lineEdit';
 
 /** How per-trip actions (interpolate / estimate / duplicate / apply-to-all /
  *  delete) present in the timetable grid's actions column. */
@@ -73,11 +74,11 @@ export interface UISlice {
   drawingNewRoute: boolean;
   editingRouteId: string | null;
   editingShapeId: string | null;
-  /** Target of 'trim_shape' map mode: which shape to cut and from which end.
-   *  Non-null only while mapMode === 'trim_shape' — setMapMode (and every
-   *  other path that leaves the mode) clears it, so the banner, the map
-   *  highlight and the click handler can't disagree about what's armed. */
-  trimTarget: { shapeId: string; side: 'start' | 'end' } | null;
+  /** Active line-edit session (types/lineEdit.ts). Non-null only while
+   *  mapMode === 'line_edit' — setMapMode (and every other path that leaves
+   *  the mode) clears it. UI state only: never in history or persistence, so
+   *  a session can't change the feed until services/lineEdit commits it. */
+  lineEdit: LineEditSession | null;
   editingFlexZoneId: string | null;
   // Flex zone whose detail sub-panel is open in the right rail. Distinct from
   // editingFlexZoneId, which is the zone whose SHAPE is being edited on the
@@ -161,8 +162,9 @@ export interface UISlice {
   toggleBottomPanel: () => void;
   setBottomPanelTab: (tab: BottomPanelTab) => void;
   setMapMode: (mode: MapMode) => void;
-  /** Arm 'trim_shape' mode for one end of a shape. */
-  startTrimShape: (shapeId: string, side: 'start' | 'end') => void;
+  /** Low-level session write — use services/lineEdit, not this, from UI.
+   *  A session also sets mapMode 'line_edit'; null drops back to 'select'. */
+  setLineEdit: (session: LineEditSession | null) => void;
   setStopPlacementMode: (mode: StopPlacementMode) => void;
   setStopPlacementDirection: (dir: 0 | 1) => void;
   setStopPlacementShapeId: (id: string | null) => void;
@@ -229,7 +231,7 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   drawingNewRoute: false,
   editingRouteId: null,
   editingShapeId: null,
-  trimTarget: null,
+  lineEdit: null,
   editingFlexZoneId: null,
   flexZoneDetailId: null,
   editingStopId: null,
@@ -304,11 +306,11 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
     if (section !== 'stops' && (state.mapMode === 'place_stop' || state.mapMode === 'move_stop')) {
       state.mapMode = 'select';
     }
-    // trim_shape can be cleared immediately — no in-progress state to lose.
-    if (section !== 'routes' && state.mapMode === 'trim_shape') {
+    // A line-edit session is cancelled (nothing was applied, so nothing is
+    // lost but the preview) when its Routes panel goes away.
+    if (section !== 'routes' && state.mapMode === 'line_edit') {
       state.mapMode = 'select';
-      state.trimTarget = null;
-      state.editingShapeId = null;
+      state.lineEdit = null;
     }
     // edit_shape DELIBERATELY survives rail/section changes — Save / Cancel
     // are anchored on the map (MapView, next to the Editing banner) so the
@@ -343,11 +345,12 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   setBottomPanelTab: (tab) => set((state) => { state.bottomPanelTab = tab; }),
   setMapMode: (mode) => set((state) => {
     state.mapMode = mode;
-    if (mode !== 'trim_shape') state.trimTarget = null;
+    if (mode !== 'line_edit') state.lineEdit = null;
   }),
-  startTrimShape: (shapeId, side) => set((state) => {
-    state.trimTarget = { shapeId, side };
-    state.mapMode = 'trim_shape';
+  setLineEdit: (session) => set((state) => {
+    state.lineEdit = session;
+    if (session) state.mapMode = 'line_edit';
+    else if (state.mapMode === 'line_edit') state.mapMode = 'select';
   }),
   setStopPlacementMode: (mode) => set((state) => { state.stopPlacementMode = mode; }),
   setStopPlacementDirection: (dir) => set((state) => { state.stopPlacementDirection = dir; }),
@@ -398,13 +401,12 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   setRightRailWidth: (w) => set((state) => { state.rightRailWidth = w; }),
   setRouteDetailTab: (tab) => set((state) => {
     state.routeDetailTab = tab;
-    // trim_shape can be cleared immediately on tab change — no in-progress
-    // state. edit_shape stays alive across tab changes because Save / Cancel
-    // are anchored on the map; the user can switch tabs freely.
-    if (tab !== 'shapes' && state.mapMode === 'trim_shape') {
+    // A line-edit session is cancelled on tab change (its draft was never
+    // applied). edit_shape stays alive across tab changes because Save /
+    // Cancel are anchored on the map; the user can switch tabs freely.
+    if (tab !== 'shapes' && state.mapMode === 'line_edit') {
       state.mapMode = 'select';
-      state.trimTarget = null;
-      state.editingShapeId = null;
+      state.lineEdit = null;
     }
   }),
   setPendingShapeEditId: (id) => set((state) => { state.pendingShapeEditId = id; }),

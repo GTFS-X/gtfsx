@@ -40,7 +40,8 @@ import { SnapWarningDialog } from './SnapWarningDialog';
 import { suggestStopName } from '../../services/suggestStopName';
 import { createDrawnShape } from '../../services/routeShapes';
 import { resolveStopPlacement } from '../../services/stopPlacement';
-import { trimShapeAtPoint } from '../../services/shapeHelpers';
+import { cancelLineEdit, lineEditMapClick } from '../../services/lineEdit';
+import { LineEditPreviewLayer } from './lineEdit/LineEditPreviewLayer';
 import { commitShapeGeometry, useShapeDistNotice } from '../../services/shapeEdit';
 import { routeThroughStops } from '../../services/routeGeometry';
 import { historyTransaction } from '../../store/history';
@@ -317,12 +318,12 @@ export function MapView() {
           useStore.getState().setMapMode('select');
           return;
         }
-        if (currentMode === 'trim_shape') {
-          // Cancel the armed trim — nothing has been cut yet, so leaving the
-          // mode is the whole undo. Works from a focused input too: the trim
-          // has no text entry of its own to protect.
+        if (currentMode === 'line_edit') {
+          // Cancel the line-edit session — nothing reaches the feed before
+          // Done, so leaving is the whole undo. Works from a focused control
+          // too: the tools have no free-text entry of their own to protect.
           e.preventDefault();
-          useStore.getState().setMapMode('select'); // also clears trimTarget
+          cancelLineEdit();
           return;
         }
         if (currentMode === 'draw_route') {
@@ -1198,26 +1199,10 @@ export function MapView() {
       return;
     }
 
-    // Trim mode — user picked one end of the shape to cut. The target was
-    // armed by RouteShapesTab.beginTrim via the store's startTrimShape.
-    if (currentState.mapMode === 'trim_shape') {
-      const { shapeId, side } = currentState.trimTarget ?? {};
-      if (!shapeId || !side) {
-        currentState.setMapMode('select');
-        return;
-      }
-      const shape = currentState.shapes.find((s) => s.shape_id === shapeId);
-      if (!shape || shape.points.length < 2) {
-        currentState.setMapMode('select');
-        return;
-      }
-      const newPoints = trimShapeAtPoint(shape, side, e.lngLat.lng, e.lngLat.lat);
-      // If the helper refused (would have left fewer than 2 points), bail
-      // without mutating; the user can pick a different click point.
-      if (newPoints !== shape.points) {
-        commitShapeGeometry(shapeId, newPoints, 'trim shape');
-      }
-      currentState.setMapMode('select'); // also clears trimTarget
+    // Line-edit tools (trim, …): the click only updates the session's
+    // draft/preview — the feed changes on Done (services/lineEdit).
+    if (currentState.mapMode === 'line_edit') {
+      lineEditMapClick(e.lngLat.lng, e.lngLat.lat);
       return;
     }
 
@@ -1411,7 +1396,7 @@ export function MapView() {
     : mapMode === 'draw_fare_zone' || mapMode === 'select_stops_polygon' ? 'crosshair'
     : mapMode === 'place_stop' ? 'crosshair'
     : mapMode === 'place_access_origin' ? 'crosshair'
-    : mapMode === 'trim_shape' ? 'crosshair'
+    : mapMode === 'line_edit' ? 'crosshair'
     : mapMode === 'move_stop' ? (hoveringStop ? 'grab' : 'crosshair')
     : mapMode === 'edit_shape' || mapMode === 'edit_flex_zone' ? 'default'
     : hoveringFeature ? 'pointer'
@@ -1451,6 +1436,7 @@ export function MapView() {
         <AccessIsochroneLayer />
         <FlexLayer />
         <RouteLayer simplified={simplifyShapes} />
+        <LineEditPreviewLayer />
         <StopLayer clustered={clusterStops} />
         <StopAnalysisLayer />
 

@@ -18,6 +18,7 @@ import { FloatingHelp } from './FloatingHelp';
 import { ProUpgradeToast } from '../billing/ProUpgradeToast';
 import { HistoryToast } from './HistoryToast';
 import { undo, redo } from '../../store/history';
+import { redoLineEditStep, undoLineEditStep } from '../../services/lineEdit';
 import { useStore } from '../../store';
 import { trackEditorLoaded } from '../../services/trackBeacon';
 
@@ -41,13 +42,22 @@ function useRailKeyboardShortcuts() {
       // Windows). `e.key` lowercases regardless of Shift, so compare in lower.
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
+        // While a line-edit tool is open, undo/redo step through the tool's
+        // own draft history; the feed hasn't changed yet, so there's nothing
+        // of the session's on the feed stack to undo.
+        if (useStore.getState().lineEdit) {
+          if (e.shiftKey) redoLineEditStep();
+          else undoLineEditStep();
+          return;
+        }
         if (e.shiftKey) redo();
         else undo();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'y') {
         e.preventDefault();
-        redo();
+        if (useStore.getState().lineEdit) redoLineEditStep();
+        else redo();
       }
     };
     window.addEventListener('keydown', onKey);

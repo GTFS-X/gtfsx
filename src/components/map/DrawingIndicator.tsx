@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useStore } from '../../store';
 import { placeStopOptions, placementTargetShapeId } from '../../services/stopPlacement';
 import { shapeEditLabel } from './shapeEditLabel';
+import { LineEditBanner } from './lineEdit/LineEditBanner';
 
 export function DrawingIndicator() {
   const mapMode = useStore((s) => s.mapMode);
@@ -18,11 +19,7 @@ export function DrawingIndicator() {
   );
   const editingPrefix = editingLabel ? `Editing ${editingLabel}` : 'Editing Shape';
 
-  const trimTarget = useStore((s) => s.trimTarget);
-  const trimLabel = useMemo(
-    () => shapeEditLabel(trimTarget?.shapeId ?? null, shapes, trips, routes),
-    [trimTarget, shapes, trips, routes],
-  );
+  const lineEdit = useStore((s) => s.lineEdit);
 
   if (mapMode === 'select') return null;
   // edit_shape's banner is rendered together with the Save Shape / Cancel
@@ -54,33 +51,10 @@ export function DrawingIndicator() {
     );
   }
 
-  // trim_shape: name the shape being cut and offer a way out (Cancel + Esc),
-  // matching the edit_shape / place_stop clusters. Nothing is cut until the
-  // user clicks the shape, so Cancel is a plain mode exit.
-  if (mapMode === 'trim_shape') {
-    const side = trimTarget?.side === 'start' ? 'start' : 'end';
-    const name = trimLabel ? `Trimming ${trimLabel}` : 'Trimming Shape';
-    return (
-      <div
-        className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center justify-center gap-2 w-[min(92vw,560px)]"
-        data-testid="trim-shape-banner"
-      >
-        <div className="bg-coral text-white px-4 py-2 rounded-full text-[13px] font-heading font-semibold shadow-md flex items-center gap-2 text-center">
-          <div className="w-2 h-2 bg-white rounded-full animate-pulse shrink-0" />
-          <span className="max-[600px]:hidden">
-            {name} — click the highlighted shape where its {side} should be cut · Esc to cancel
-          </span>
-          <span className="min-[601px]:hidden">{name} ({side})</span>
-        </div>
-        <button
-          onClick={() => setMapMode('select')}
-          title="Stop trimming without changing the shape (Esc)"
-          className="px-4 py-2 bg-white text-warm-gray rounded-full text-[13px] font-heading font-bold shadow-md hover:bg-sand transition-colors border border-sand"
-        >
-          Cancel
-        </button>
-      </div>
-    );
+  // Line-edit tools (trim, …) share one banner: tool + target name,
+  // instructions, Cancel / Done, tool controls. See services/lineEdit.
+  if (mapMode === 'line_edit') {
+    return lineEdit ? <LineEditBanner session={lineEdit} /> : null;
   }
 
   // draw_route renders the banner plus a target dropdown (new route — default —

@@ -34,10 +34,14 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
   const selectedRouteId = useStore((s) => s.selectedRouteId);
   const editingShapeId = useStore((s) => s.editingShapeId);
   const mapMode = useStore((s) => s.mapMode);
-  // 'trim_shape': the one shape being cut is spotlit (thick, haloed, full
-  // opacity) and everything else is dimmed, so it's obvious which line the
-  // next click will trim — overlapping out-and-back shapes included.
-  const trimShapeId = useStore((s) => (s.mapMode === 'trim_shape' ? s.trimTarget?.shapeId ?? null : null));
+  // Line-edit session (trim, …): the target shape is spotlit (thick, haloed,
+  // full opacity, shown even if hidden/filtered) and every other line is
+  // dimmed, so it's obvious which line the tool acts on — overlapping
+  // out-and-back shapes included. Once the tool has a draft, the target's
+  // own line is dropped here and LineEditPreviewLayer draws the draft
+  // instead, so the map shows the result, not the original.
+  const lineEditShapeId = useStore((s) => s.lineEdit?.target.shapeId ?? null);
+  const lineEditHasDraft = useStore((s) => !!s.lineEdit?.draft);
   const hiddenRouteIds = useStore((s) => s.hiddenRouteIds);
   const hiddenRouteTypes = useStore((s) => s.hiddenRouteTypes);
   const hiddenShapeIds = useStore((s) => s.hiddenShapeIds);
@@ -74,6 +78,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
     const features = shapes
     // Hide the shape being edited in draw (to avoid double-rendering)
     .filter((shape) => !(mapMode === 'edit_shape' && shape.shape_id === editingShapeId))
+    .filter((shape) => !(lineEditHasDraft && shape.shape_id === lineEditShapeId))
     .map((shape) => {
       const trip = tripByShape.get(shape.shape_id);
       // Resolve the shape's route via its trip, falling back to the editor-only
@@ -81,11 +86,11 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
       // still renders in its route color and highlights when selected.
       const routeId = trip?.route_id ?? shape._route_id;
       const route = routeId ? routeById.get(routeId) ?? null : null;
-      // Skip hidden routes or individually hidden shapes — but never the trim
-      // target: the user has to see the line they're about to cut.
-      const isTrimTarget = shape.shape_id === trimShapeId;
-      if (!isTrimTarget && route && hiddenRouteSet.has(route.route_id)) return null;
-      if (!isTrimTarget && hiddenShapeSet.has(shape.shape_id)) return null;
+      // Skip hidden routes or individually hidden shapes — but never the line-edit
+      // target: the user has to see the line the tool acts on.
+      const isLineEditTarget = shape.shape_id === lineEditShapeId;
+      if (!isLineEditTarget && route && hiddenRouteSet.has(route.route_id)) return null;
+      if (!isLineEditTarget && hiddenShapeSet.has(shape.shape_id)) return null;
       const isSelected = route?.route_id === selectedRouteId;
 
       return {
@@ -100,7 +105,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
           // and never confused with a nearby darker route's arrows.
           arrowColor: route ? getArrowColor(route.route_color) : '#555555',
           isSelected,
-          isTrimTarget,
+          isLineEditTarget,
           direction_id: trip?.direction_id ?? 0,
           // Route-type filter: dim (don't hide) routes of a filtered-out mode.
           typeDimmed: route ? hiddenTypeSet.has(route.route_type) : false,
@@ -115,10 +120,10 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
     }).filter((f): f is NonNullable<typeof f> => f !== null);
 
     return { type: 'FeatureCollection' as const, features };
-  }, [shapes, routeById, tripByShape, selectedRouteId, editingShapeId, trimShapeId, mapMode, hiddenRouteIds, hiddenRouteTypes, hiddenShapeIds, simplified]);
+  }, [shapes, routeById, tripByShape, selectedRouteId, editingShapeId, lineEditShapeId, lineEditHasDraft, mapMode, hiddenRouteIds, hiddenRouteTypes, hiddenShapeIds, simplified]);
 
   const isEditing = mapMode === 'edit_shape';
-  const isTrimming = !!trimShapeId;
+  const isLineEditing = !!lineEditShapeId;
   // Any route-editing context (detail panel open) — de-emphasize the other
   // routes so the one being edited stands out, even on a large feed.
   const isEditingRoute = !!editingRouteId;
@@ -139,17 +144,17 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
       'line-color': ['get', 'color'],
       'line-width': [
         'case',
-        ['get', 'isTrimTarget'], 7,
+        ['get', 'isLineEditTarget'], 7,
         ['get', 'isSelected'], 5,
         3,
       ],
       // Routes of a filtered-out type are dimmed (visibly disabled) regardless
-      // of the editing context — except the trim target, which must stay
+      // of the editing context — except the line-edit target, which must stay
       // visible whatever filters are on.
       'line-opacity': ['case',
-        ['get', 'isTrimTarget'], 1,
+        ['get', 'isLineEditTarget'], 1,
         ['get', 'typeDimmed'], 0.12,
-        isEditing || isTrimming
+        isEditing || isLineEditing
           ? 0.15
           : isTimetableEditing
             ? ['case',
@@ -185,7 +190,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
       'text-field': '▸',
       'text-size': [
         'case',
-        ['get', 'isTrimTarget'], 18,
+        ['get', 'isLineEditTarget'], 18,
         ['get', 'isSelected'], 16,
         12,
       ],
@@ -207,9 +212,9 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
       'text-halo-color': '#FFFFFF',
       'text-halo-width': 1,
       'text-opacity': ['case',
-        ['get', 'isTrimTarget'], 1,
+        ['get', 'isLineEditTarget'], 1,
         ['get', 'typeDimmed'], 0,
-        isEditing || isTrimming
+        isEditing || isLineEditing
           ? 0.1
           : isTimetableEditing
             ? ['case',
@@ -249,12 +254,12 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
     },
   };
 
-  // White halo under the trim target only. Drawn below route-lines so the
-  // route color stays on top; filtered so it costs nothing outside trim mode.
-  const trimCasingStyle: LayerProps = {
-    id: 'route-trim-casing',
+  // White halo under the line-edit target only. Drawn below route-lines so the
+  // route color stays on top; filtered so it costs nothing outside line-edit mode.
+  const lineEditCasingStyle: LayerProps = {
+    id: 'route-line-edit-casing',
     type: 'line',
-    filter: ['==', ['get', 'isTrimTarget'], true],
+    filter: ['==', ['get', 'isLineEditTarget'], true],
     paint: {
       'line-color': '#FFFFFF',
       'line-width': 13,
@@ -269,7 +274,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
 
   return (
     <Source id="routes" type="geojson" data={geojson}>
-      <Layer {...trimCasingStyle} />
+      <Layer {...lineEditCasingStyle} />
       <Layer {...lineStyle} />
       <Layer {...arrowStyle} />
       <Layer {...nameLabelStyle} />

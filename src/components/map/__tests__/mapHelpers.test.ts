@@ -72,6 +72,13 @@ describe('C1-26: shapeEditLabel', () => {
     );
     expect(label).toBe('R · shape');
   });
+
+  it('falls back to the trip headsign (as the Shapes list does), then the id', () => {
+    const r = [route('R', 'R')];
+    expect(shapeEditLabel('S', [shape('S')], [trip('T', { shape_id: 'S', trip_headsign: 'Southbound' })], r))
+      .toBe('R · Southbound');
+    expect(shapeEditLabel('S', [shape('S')], [trip('T', { shape_id: 'S' })], r)).toBe('R · S');
+  });
 });
 
 describe('C1-27: RouteLayer indexes', () => {
