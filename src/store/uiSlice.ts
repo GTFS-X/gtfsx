@@ -73,6 +73,11 @@ export interface UISlice {
   drawingNewRoute: boolean;
   editingRouteId: string | null;
   editingShapeId: string | null;
+  /** Target of 'trim_shape' map mode: which shape to cut and from which end.
+   *  Non-null only while mapMode === 'trim_shape' — setMapMode (and every
+   *  other path that leaves the mode) clears it, so the banner, the map
+   *  highlight and the click handler can't disagree about what's armed. */
+  trimTarget: { shapeId: string; side: 'start' | 'end' } | null;
   editingFlexZoneId: string | null;
   // Flex zone whose detail sub-panel is open in the right rail. Distinct from
   // editingFlexZoneId, which is the zone whose SHAPE is being edited on the
@@ -156,6 +161,8 @@ export interface UISlice {
   toggleBottomPanel: () => void;
   setBottomPanelTab: (tab: BottomPanelTab) => void;
   setMapMode: (mode: MapMode) => void;
+  /** Arm 'trim_shape' mode for one end of a shape. */
+  startTrimShape: (shapeId: string, side: 'start' | 'end') => void;
   setStopPlacementMode: (mode: StopPlacementMode) => void;
   setStopPlacementDirection: (dir: 0 | 1) => void;
   setStopPlacementShapeId: (id: string | null) => void;
@@ -222,6 +229,7 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   drawingNewRoute: false,
   editingRouteId: null,
   editingShapeId: null,
+  trimTarget: null,
   editingFlexZoneId: null,
   flexZoneDetailId: null,
   editingStopId: null,
@@ -299,6 +307,7 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
     // trim_shape can be cleared immediately — no in-progress state to lose.
     if (section !== 'routes' && state.mapMode === 'trim_shape') {
       state.mapMode = 'select';
+      state.trimTarget = null;
       state.editingShapeId = null;
     }
     // edit_shape DELIBERATELY survives rail/section changes — Save / Cancel
@@ -332,7 +341,14 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   }),
   toggleBottomPanel: () => set((state) => { state.bottomPanelOpen = !state.bottomPanelOpen; }),
   setBottomPanelTab: (tab) => set((state) => { state.bottomPanelTab = tab; }),
-  setMapMode: (mode) => set((state) => { state.mapMode = mode; }),
+  setMapMode: (mode) => set((state) => {
+    state.mapMode = mode;
+    if (mode !== 'trim_shape') state.trimTarget = null;
+  }),
+  startTrimShape: (shapeId, side) => set((state) => {
+    state.trimTarget = { shapeId, side };
+    state.mapMode = 'trim_shape';
+  }),
   setStopPlacementMode: (mode) => set((state) => { state.stopPlacementMode = mode; }),
   setStopPlacementDirection: (dir) => set((state) => { state.stopPlacementDirection = dir; }),
   setStopPlacementShapeId: (id) => set((state) => { state.stopPlacementShapeId = id; }),
@@ -387,6 +403,7 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
     // are anchored on the map; the user can switch tabs freely.
     if (tab !== 'shapes' && state.mapMode === 'trim_shape') {
       state.mapMode = 'select';
+      state.trimTarget = null;
       state.editingShapeId = null;
     }
   }),

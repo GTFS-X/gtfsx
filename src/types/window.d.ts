@@ -39,11 +39,6 @@ declare global {
      *  selection added to the area (added = newly inserted, skipping ones already
      *  assigned), for the panel's confirmation message. */
     __onStopAreaPolygonSelect?: (added: number, areaId: string) => void;
-    /** Set by the Routes > Shapes tab's Trim button before entering
-     *  'trim_shape' map mode. MapView's click handler reads these to know
-     *  which shape to mutate and which side to cut from. */
-    __trimShapeId?: string;
-    __trimShapeSide?: 'start' | 'end';
     /** One-shot flag set by RoutePopup before its Edit Shape handoff so
      *  useFocusRouteOnMap doesn't auto-fit to the entire route — the user
      *  was already zoomed into the segment they want to edit. Cleared by

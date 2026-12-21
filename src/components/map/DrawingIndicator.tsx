@@ -18,6 +18,12 @@ export function DrawingIndicator() {
   );
   const editingPrefix = editingLabel ? `Editing ${editingLabel}` : 'Editing Shape';
 
+  const trimTarget = useStore((s) => s.trimTarget);
+  const trimLabel = useMemo(
+    () => shapeEditLabel(trimTarget?.shapeId ?? null, shapes, trips, routes),
+    [trimTarget, shapes, trips, routes],
+  );
+
   if (mapMode === 'select') return null;
   // edit_shape's banner is rendered together with the Save Shape / Cancel
   // buttons by MapView, so they sit in a single top-center cluster instead
@@ -48,6 +54,35 @@ export function DrawingIndicator() {
     );
   }
 
+  // trim_shape: name the shape being cut and offer a way out (Cancel + Esc),
+  // matching the edit_shape / place_stop clusters. Nothing is cut until the
+  // user clicks the shape, so Cancel is a plain mode exit.
+  if (mapMode === 'trim_shape') {
+    const side = trimTarget?.side === 'start' ? 'start' : 'end';
+    const name = trimLabel ? `Trimming ${trimLabel}` : 'Trimming Shape';
+    return (
+      <div
+        className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center justify-center gap-2 w-[min(92vw,560px)]"
+        data-testid="trim-shape-banner"
+      >
+        <div className="bg-coral text-white px-4 py-2 rounded-full text-[13px] font-heading font-semibold shadow-md flex items-center gap-2 text-center">
+          <div className="w-2 h-2 bg-white rounded-full animate-pulse shrink-0" />
+          <span className="max-[600px]:hidden">
+            {name} — click the highlighted shape where its {side} should be cut · Esc to cancel
+          </span>
+          <span className="min-[601px]:hidden">{name} ({side})</span>
+        </div>
+        <button
+          onClick={() => setMapMode('select')}
+          title="Stop trimming without changing the shape (Esc)"
+          className="px-4 py-2 bg-white text-warm-gray rounded-full text-[13px] font-heading font-bold shadow-md hover:bg-sand transition-colors border border-sand"
+        >
+          Cancel
+        </button>
+      </div>
+    );
+  }
+
   // draw_route renders the banner plus a target dropdown (new route — default —
   // or an existing route the shape attaches to), anchored under the banner.
   if (mapMode === 'draw_route') {
@@ -67,7 +102,6 @@ export function DrawingIndicator() {
     edit_vertices: `${editingPrefix} — Drag vertices to adjust`,
     move_stop: 'Moving Stop — Click map to reposition',
     edit_shape: `${editingPrefix} — Drag vertices, click midpoints to add, Delete to remove`,
-    trim_shape: 'Trimming Shape — Click a point to cut',
     draw_flex_zone: 'Drawing Flex Zone — Click to add vertices, double-click to close',
     edit_flex_zone: 'Editing Flex Zone — Drag vertices to adjust',
   };
@@ -76,7 +110,6 @@ export function DrawingIndicator() {
     edit_vertices: `${editingPrefix} — Drag vertices to adjust`,
     move_stop: 'Moving Stop — Click the map or drag the stop to reposition. Press Esc to cancel.',
     edit_shape: `${editingPrefix} — Drag vertices, click midpoints to add, Delete key to remove. Click Save when done.`,
-    trim_shape: 'Trimming Shape — Click a point on the shape to set the cut',
     draw_flex_zone: 'Drawing Flex Zone — Click to add vertices, double-click to close polygon',
     edit_flex_zone: 'Editing Flex Zone — Drag vertices, click midpoints to add, Delete key to remove',
   };

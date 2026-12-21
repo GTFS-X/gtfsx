@@ -24,14 +24,14 @@ import { formatDistance, formatShortDistance, formatSpeed, kmToMeters } from '..
  *   2. Per-shape Duplicate button — clones points + creates a stub trip
  *      so the new shape immediately appears in the list.
  *   3. Per-shape Trim button — prompts for start/end, then enters
- *      'trim_shape' map mode. MapView's click handler reads the shape id
- *      and side from window globals and rewrites the points.
+ *      'trim_shape' map mode via the store's startTrimShape. MapView's click
+ *      handler reads the store's trimTarget and rewrites the points.
  */
 /** Write the window-global handoff flags MapView reads (see
  *  src/types/window.d.ts). Module-level so the component body doesn't mutate
  *  a global directly. */
 function setWindowFlags(flags: Partial<Pick<Window,
-  '__suppressNextRouteFit' | '__drawingDirection' | '__trimShapeId' | '__trimShapeSide'>>) {
+  '__suppressNextRouteFit' | '__drawingDirection'>>) {
   Object.assign(window, flags);
 }
 
@@ -86,6 +86,8 @@ export function RouteShapesTab() {
   const editingShapeId = useStore((s) => s.editingShapeId);
   const unitSystem = useStore((s) => s.unitSystem);
   const mapMode = useStore((s) => s.mapMode);
+  const trimTarget = useStore((s) => s.trimTarget);
+  const startTrimShape = useStore((s) => s.startTrimShape);
   // Cross-component handoff: the RoutePopup's "Edit Shape" button writes a
   // shape id here and navigates the rail to Shapes; this tab runs its
   // normal handleEditShape on mount, which includes the dense-shape warning.
@@ -299,13 +301,12 @@ export function RouteShapesTab() {
     }
   };
 
-  // Trim button → modal asks start/end, then enters 'trim_shape' map mode.
-  // The shape id + side are stashed on window globals so MapView's click
-  // handler can read them without subscribing to a transient piece of UI state.
+  // Trim button → picker asks start/end, then enters 'trim_shape' map mode.
+  // The target lives in the store (trimTarget) so the map banner can name the
+  // shape, RouteLayer can spotlight it, and Esc / Cancel can clear it.
   const beginTrim = (shapeId: string, side: 'start' | 'end') => {
-    setWindowFlags({ __trimShapeId: shapeId, __trimShapeSide: side });
     setTrimPromptShapeId(null);
-    setMapMode('trim_shape');
+    startTrimShape(shapeId, side);
   };
 
   return (
@@ -489,6 +490,25 @@ export function RouteShapesTab() {
                         Duplicate
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {/* Armed trim — mirrors the map banner so the rail also says
+                    which shape is being cut and offers a way out. */}
+                {mapMode === 'trim_shape' && trimTarget?.shapeId === shape!.shape_id && (
+                  <div
+                    className="mx-3 mb-2 p-2 bg-coral-light border border-coral rounded-lg flex items-center gap-2"
+                    data-testid="trim-active-note"
+                  >
+                    <p className="flex-1 text-[11px] text-dark-brown">
+                      <strong>Trimming from {trimTarget.side}:</strong> click a point on the highlighted shape to cut. <kbd className="px-1 py-0.5 bg-white rounded text-[10px]">Esc</kbd> cancels.
+                    </p>
+                    <button
+                      onClick={() => setMapMode('select')}
+                      className="px-2 py-1 bg-white text-brown rounded text-[11px] font-semibold border border-sand hover:bg-sand transition-colors"
+                    >
+                      Cancel
+                    </button>
                   </div>
                 )}
 

@@ -317,6 +317,14 @@ export function MapView() {
           useStore.getState().setMapMode('select');
           return;
         }
+        if (currentMode === 'trim_shape') {
+          // Cancel the armed trim — nothing has been cut yet, so leaving the
+          // mode is the whole undo. Works from a focused input too: the trim
+          // has no text entry of its own to protect.
+          e.preventDefault();
+          useStore.getState().setMapMode('select'); // also clears trimTarget
+          return;
+        }
         if (currentMode === 'draw_route') {
           e.preventDefault();
           e.stopPropagation();
@@ -1190,12 +1198,10 @@ export function MapView() {
       return;
     }
 
-    // Trim mode — user picked one end of the shape to cut. The shape id
-    // and side were stashed on window globals by RouteShapesTab.beginTrim
-    // (small enough payload that a transient store field isn't worth it).
+    // Trim mode — user picked one end of the shape to cut. The target was
+    // armed by RouteShapesTab.beginTrim via the store's startTrimShape.
     if (currentState.mapMode === 'trim_shape') {
-      const shapeId = window.__trimShapeId;
-      const side = window.__trimShapeSide;
+      const { shapeId, side } = currentState.trimTarget ?? {};
       if (!shapeId || !side) {
         currentState.setMapMode('select');
         return;
@@ -1211,9 +1217,7 @@ export function MapView() {
       if (newPoints !== shape.points) {
         commitShapeGeometry(shapeId, newPoints, 'trim shape');
       }
-      window.__trimShapeId = undefined;
-      window.__trimShapeSide = undefined;
-      currentState.setMapMode('select');
+      currentState.setMapMode('select'); // also clears trimTarget
       return;
     }
 
