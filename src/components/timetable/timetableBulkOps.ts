@@ -27,26 +27,6 @@ export function copyTripsToService(
   return made;
 }
 
-/** Repeat one trip `copies` times at `headwayMin` spacing (the Repeat-last
- *  drawer). A frequency template's copies keep its (shifted) windows. */
-export function repeatTrip(
-  tripId: string,
-  headwayMin: number,
-  copies: number,
-  prefix: string,
-  existingIds: Set<string>,
-): string[] {
-  const s = useStore.getState();
-  const made: string[] = [];
-  for (let i = 0; i < copies; i++) {
-    const newId = mintTripId(prefix, existingIds);
-    existingIds.add(newId);
-    s.duplicateTrip(tripId, newId, headwayMin * (i + 1), { cloneFrequencies: true });
-    made.push(newId);
-  }
-  return made;
-}
-
 /** The continuous pickup/drop-off override for one stop column, as a single
  *  mapped stop_times array: each listed trip's first visit to `stopId` gets
  *  the value. One linear pass (C2-19). `patched` = how many rows changed. */

@@ -18,14 +18,23 @@ export type AdvancedFeature =
   | 'continuousStops'
   | 'translations';
 
+/** How the schedule builder writes NEW service: individual trips or a
+ *  frequencies.txt window. Absent = follow what the feed already uses. A feed
+ *  setting, persisted with featureSettings (never exported). */
+export type ScheduleEncoding = 'explicit' | 'frequency';
+
+export type FeatureSettings = Partial<Record<AdvancedFeature, boolean>> & { scheduleEncoding?: ScheduleEncoding };
+
 export interface FeaturesSlice {
   // The user's explicit per-feature choice. Absent → use the default rule.
   // Persisted with the feed's working snapshot (IndexedDB + server R2), NOT
   // exported to the GTFS zip. For file-backed features this mirrors "the file
   // is present in the feed".
-  featureSettings: Partial<Record<AdvancedFeature, boolean>>;
+  featureSettings: FeatureSettings;
   setFeatureSetting: (feature: AdvancedFeature, enabled: boolean) => void;
-  setFeatureSettings: (settings: Partial<Record<AdvancedFeature, boolean>>) => void;
+  setFeatureSettings: (settings: FeatureSettings) => void;
+  /** undefined = follow the feed. */
+  setScheduleEncoding: (encoding: ScheduleEncoding | undefined) => void;
 }
 
 export const createFeaturesSlice: StateCreator<
@@ -42,6 +51,11 @@ export const createFeaturesSlice: StateCreator<
   setFeatureSettings: (settings) =>
     set((state) => {
       state.featureSettings = settings ?? {};
+    }),
+  setScheduleEncoding: (encoding) =>
+    set((state) => {
+      if (encoding) state.featureSettings.scheduleEncoding = encoding;
+      else delete state.featureSettings.scheduleEncoding;
     }),
 });
 

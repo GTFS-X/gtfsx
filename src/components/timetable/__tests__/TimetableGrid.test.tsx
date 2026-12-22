@@ -152,10 +152,13 @@ describe('TimetableGrid with calendar + dates-only services (C2-03)', () => {
 describe('TimetableGrid bulk ops undo in one step (C2-10)', () => {
   beforeEach(() => seed({ calendars: [wk], serviceId: 'WK' }));
 
-  it('Repeat last trip adds N trips and one Ctrl+Z removes them all', async () => {
+  it('Copy (nothing ticked → the trip in view) adds N trips and one Ctrl+Z removes them all', async () => {
     const user = userEvent.setup();
     render(<TimetableGrid />);
-    await user.click(screen.getByRole('button', { name: /Repeat last trip/ }));
+    await user.click(screen.getByRole('button', { name: /^Copy the trip/ }));
+    const copies = screen.getByLabelText('Copies');
+    await user.clear(copies);
+    await user.type(copies, '4');
     await user.click(screen.getByRole('button', { name: 'Add 4 trips' }));
 
     expect(store().trips).toHaveLength(5);

@@ -5,39 +5,47 @@ import { useStore } from '../../store';
 import { historyTransaction } from '../../store/history';
 import { serviceOptions } from '../../services/serviceIds';
 import { featureEnabled } from '../../store/featuresSlice';
-import {
-  formatTimeShort, gtfsTimeToSeconds, normalizeTimeInput, secondsToGtfsTime,
-} from '../../utils/time';
+import { gtfsTimeToSeconds, secondsToGtfsTime } from '../../utils/time';
 import { directionName } from '../../utils/constants';
-import type { Frequency, RouteStop, StopTime, Trip } from '../../types/gtfs';
-import {
-  generateTrips, validateGenerateParams, estimateRunSecs, routeAvgSpeedMph, DEFAULT_AVG_SPEED_MPH,
-  type GenerateTripsParams, type GenerateValidation,
-} from '../../services/timetableGen';
-import { applyPatternRunTime, applyPatternEstimate, currentPatternRunSecs, type PatternRef } from '../../services/runtimes';
-import { estimateStopTravelByRoad, layoutStopTimes } from '../../services/travelTime';
-import { Modal } from '../ui/Modal';
+import type { Frequency, Route, RouteStop, StopTime, Translation, Trip } from '../../types/gtfs';
+import { shapeLengthKm } from '../../services/timetableGen';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { AuthButton } from '../auth/AuthButton';
 import { Button } from '../ui/Button';
 import { Select } from '../ui/Select';
 import { Toast, type ToastState } from '../ui/Toast';
 import { type PaneScope, useTimetableData } from './useTimetableData';
 import {
-  planCascade, nextCompanionShapeId, generateExistingIds,
+  planCascade, nextCompanionShapeId,
   clampSplitRatio, splitResizable, splitRatioFromPointer, SPLIT_MIN_PANE_PX, SPLIT_DEFAULT_RATIO,
-  swapRouteDirections, cellEditUpdate, cascadePrevTime, lastTimedTrip, applyTripSelection, type CellField,
+  swapRouteDirections, cellEditUpdate, cascadePrevTime, applyTripSelection, tripStartSec,
+  timepointSeqs as computeTimepointSeqs, type CellField,
 } from './timetableGridHelpers';
 import { TimetableGridPane } from './TimetableGridPane';
-import { copyTripsToService, repeatTrip, withContinuousOverride, planShiftTrips, newBlockOverlaps, shiftTrips } from './timetableBulkOps';
+import { copyTripsToService, withContinuousOverride, planShiftTrips, newBlockOverlaps, shiftTrips } from './timetableBulkOps';
 import { SplitDivider } from './timetableGridParts';
 import { TimetableToolbar, type ToolId } from './TimetableToolbar';
-import { GenerateDrawer, RuntimeDrawer, RepeatDrawer, FrequencyDrawer, ShiftDrawer, type GenerateInput, type ShiftPreview } from './TimetableDrawers';
+import { FrequencyDrawer, ShiftDrawer, type ShiftPreview } from './TimetableDrawers';
+import { ScheduleBuilder, type BuilderApply, type BuilderContext, type BuilderDirection } from './ScheduleBuilder';
+import { CopyDrawer, DayTypeDrawer, RunTimeDrawer, type RunTimePreview } from './ScheduleToolDrawers';
 import { FlexTimetablePanel } from './FlexTimetablePanel';
 import { findFlexZoneForRoute, isFlexRoute } from './flexRouteMatch';
-import type { ShapePattern } from '../ui/shapePatterns';
-import { mintTripId, tripIdPrefixForRoute } from '../../services/tripNaming';
+import { isNoShapeBucket, noShapeBucketId, type ShapePattern } from '../ui/shapePatterns';
+import { tripIdPrefixForRoute } from '../../services/tripNaming';
 import { windowDepartureCount, type FrequencyWindow } from '../../services/frequencyExpansion';
+import { useStopTimesIndex } from '../../hooks/useStopTimesIndex';
+import { withoutTranslationsFor } from '../../services/translations';
+import {
+  cumulativeStopDistanceM, detectSchedule, distanceProfile, planTotals, profileTotal, roadProfile,
+  type ExistingTrip, type PatternStop,
+} from '../../services/schedule/scheduleBuilder';
+import {
+  afterPlan, canAutoBlock, commitBuildPlan, routeRowsIndex, routeServiceMetrics,
+} from '../../services/schedule/scheduleCommit';
+import { planRunTime, tripRunSecs, withRunTimeRows, type RunTimeMethod, type RunTimePlan } from '../../services/schedule/runTimeTool';
+import { computeTurnarounds, defaultCopyOffset, planCopy, shortestLayover, spanOf } from '../../services/schedule/tripTools';
+import { defaultHeadsign, mintSchemeIds, resolveTripIdScheme } from '../../services/schedule/tripIdPattern';
+import { resolveScheduleEncoding } from '../../services/schedule/scheduleEncoding';
+import { cachedRoadEstimate } from '../../services/schedule/roadEstimateCache';
 
 /** Feed arrays captured before a bulk op, for snapshot-based undo. Immer keeps
  *  replaced arrays immutable, so holding a reference is a valid point-in-time
@@ -46,23 +54,21 @@ import { windowDepartureCount, type FrequencyWindow } from '../../services/frequ
  *  ◷ Estimate action and the Set run time drawer's Estimate mode. */
 const ESTIMATE_DEFAULTS = { dwellSec: 18, speedFactor: 1.3 };
 
-type Snap = { trips: Trip[]; stopTimes: StopTime[]; frequencies: Frequency[]; routeStops: RouteStop[] };
+type Snap = { trips: Trip[]; stopTimes: StopTime[]; frequencies: Frequency[]; routeStops: RouteStop[]; routes: Route[]; translations: Translation[] };
 function snapshotFeed(): Snap {
   const st = useStore.getState();
   // routeStops rides along so the Swap-directions edit (which flips route_stops
-  // too) reverts in one Undo. Other ops don't touch it, so restoring the same
-  // reference is a no-op for them.
-  return { trips: st.trips, stopTimes: st.stopTimes, frequencies: st.frequencies, routeStops: st.routeStops };
+  // too) reverts in one Undo; routes and translations so the schedule builder
+  // (remembered layover) and Delete (trip translations) do too. Ops that don't
+  // touch them restore the same reference, a no-op.
+  return { trips: st.trips, stopTimes: st.stopTimes, frequencies: st.frequencies, routeStops: st.routeStops, routes: st.routes, translations: st.translations };
 }
 
 type PaneId = 'main' | 'opp';
 type CommitField = CellField;
 type ModalState =
-  | { type: 'duplicate'; paneId: PaneId; tripId: string }
-  | { type: 'estimate'; paneId: PaneId; tripId: string }
   | { type: 'applyall'; paneId: PaneId; tripId: string }
   | { type: 'removeall' }
-  | { type: 'generate-confirm'; input: GenerateInput; existingCount: number }
   | { type: 'swapdir' }
   | null;
 type CascadeState = { paneId: PaneId; seq: number; stopId: string; stopName: string; deltaMin: number; laterIds: string[] } | null;
@@ -81,11 +87,11 @@ export function TimetableGrid() {
   // every UI change (hover, panel toggles) anywhere in the app.
   const {
     routes, trips, stops, routeStops, calendars, calendarDates, shapes,
-    setStopTime, addTrip, duplicateTrip, applyTripPattern, removeTrip,
+    setStopTime, addTrip, applyTripPattern, removeTrip,
     renameTripId, interpolateStopTimes, skipStop, seedTripStops,
   } = useStore(useShallow((s) => ({
     routes: s.routes, trips: s.trips, stops: s.stops, routeStops: s.routeStops, calendars: s.calendars, calendarDates: s.calendarDates, shapes: s.shapes,
-    setStopTime: s.setStopTime, addTrip: s.addTrip, duplicateTrip: s.duplicateTrip, applyTripPattern: s.applyTripPattern,
+    setStopTime: s.setStopTime, addTrip: s.addTrip, applyTripPattern: s.applyTripPattern,
     removeTrip: s.removeTrip, renameTripId: s.renameTripId,
     interpolateStopTimes: s.interpolateStopTimes, skipStop: s.skipStop, seedTripStops: s.seedTripStops,
   })));
@@ -137,7 +143,7 @@ export function TimetableGrid() {
   const mainScope: PaneScope = { routeId: selectedRouteId, directionId, serviceId: selectedServiceId, shapeId: selectedShapeId };
   const mainData = useTimetableData(mainScope, true);
   const {
-    route, patterns, activeServiceId, effectiveShapeId, noShapeBucket, orderedStops, routeTrips,
+    route, patterns, activeServiceId, effectiveShapeId, orderedStops, routeTrips,
   } = mainData;
 
   // Companion scope — any pattern except the main pane's; defaults to the
@@ -189,7 +195,7 @@ export function TimetableGrid() {
   }, [selectedRouteId, patterns.length, trips, activeServiceId, oppDir, companionPattern, oppData.routeTrips.length]);
 
   /* ---------- drawer / modal / toast / cascade state ---------- */
-  const [drawer, setDrawer] = useState<'generate' | 'runtime' | 'repeat' | 'frequency' | 'shift' | null>(null);
+  const [drawer, setDrawer] = useState<'build' | 'copy' | 'runtime' | 'daytype' | 'frequency' | 'shift' | null>(null);
   const [freqEditTripId, setFreqEditTripId] = useState<string | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -257,6 +263,8 @@ export function TimetableGrid() {
         s.setStopTimes(snap.stopTimes);
         s.setFrequencies(snap.frequencies);
         s.setRouteStops(snap.routeStops);
+        s.setRoutes(snap.routes);
+        s.setTranslations(snap.translations);
         setToast({ message: 'Undone' });
         if (toastTimer.current) clearTimeout(toastTimer.current);
         toastTimer.current = setTimeout(() => setToast(null), 1800);
@@ -331,13 +339,15 @@ export function TimetableGrid() {
   const onSelectTrips = useCallback((ids: string[], selected: boolean) => {
     setSelectedTrips((prev) => applyTripSelection(prev, ids, selected));
   }, []);
-  // Nothing left to shift (selection cleared or scrolled out of scope): close
-  // the drawer rather than leave it pointing at zero trips.
-  useEffect(() => {
-    if (drawer === 'shift' && effectiveSelection.size === 0) setDrawer(null);
-  }, [drawer, effectiveSelection.size]);
 
   /* ---------- cell + row mutations ---------- */
+  const markHandEdited = (ids: readonly string[]) => {
+    const want = new Set(ids);
+    const st = useStore.getState();
+    if (!st.trips.some((t) => want.has(t.trip_id) && !t._hand_edited)) return;
+    st.setTrips(st.trips.map((t) => (want.has(t.trip_id) && !t._hand_edited ? { ...t, _hand_edited: true } : t)));
+  };
+
   const onCell = useCallback((paneId: PaneId, tripId: string, seq: number, stopId: string, field: CommitField, normalized: string) => {
     const data = paneData(paneId);
     const st = data.findStopTime(tripId, seq);
@@ -346,7 +356,12 @@ export function TimetableGrid() {
     const prevTime = cascadePrevTime(st, field);
     const prevSec = prevTime ? gtfsTimeToSeconds(prevTime) : null;
 
-    setStopTime(tripId, stopId, seq, cellEditUpdate(st, field, normalized));
+    // A typed time marks the trip hand-edited (UI-only flag) in the same undo
+    // step, so bulk tools can count it and keep it (F15).
+    historyTransaction('edit stop time', () => {
+      setStopTime(tripId, stopId, seq, cellEditUpdate(st, field, normalized));
+      markHandEdited([tripId]);
+    });
 
     // Cascade offer: an edited (previously-set) time changed by Δ, and later
     // trips have a time in this column → offer to shift them too.
@@ -383,6 +398,7 @@ export function TimetableGrid() {
           departure_time: st.departure_time ? secondsToGtfsTime(gtfsTimeToSeconds(st.departure_time) + shift) : st.departure_time,
         });
       }
+      markHandEdited(c.laterIds);
       const n = c.laterIds.length;
       return `Shifted ${n} later trip${n === 1 ? '' : 's'} by ${c.deltaMin > 0 ? '+' : ''}${c.deltaMin} min`;
     });
@@ -398,8 +414,11 @@ export function TimetableGrid() {
   const onRowAction = (paneId: PaneId, action: string, tripId: string) => {
     if (action === 'delete') withUndo(() => { removeTrip(tripId); return `Deleted ${tripId}`; });
     else if (action === 'interpolate') withUndo(() => { interpolateStopTimes(tripId); return `Interpolated blank times on ${tripId}`; });
-    else if (action === 'duplicate') setModal({ type: 'duplicate', paneId, tripId });
-    else if (action === 'estimate') setModal({ type: 'estimate', paneId, tripId });
+    // The row menu's Copy / Run time are the selection tools, scoped to the row.
+    else if (action === 'duplicate' || action === 'estimate') {
+      setSelectedTrips(new Set([tripId]));
+      setDrawer(action === 'duplicate' ? 'copy' : 'runtime');
+    }
     else if (action === 'applyall') setModal({ type: 'applyall', paneId, tripId });
     else if (action === 'editfreq') { setDrawer('frequency'); setFreqEditTripId(tripId); }
     else if (action === 'convert') requestFrequencyConversion([tripId]);
@@ -427,13 +446,21 @@ export function TimetableGrid() {
     const data = paneData(paneId);
     const scope = paneScopeOf(paneId);
     if (!scope.routeId) return;
-    const tripId = mintTripId(tripIdPrefixForRoute(route), new Set(trips.map((t) => t.trip_id)));
+    const shapeForNew = data.noShapeBucket
+      ? undefined
+      : data.effectiveShapeId ?? trips.find((t) => t.route_id === scope.routeId && t.direction_id === scope.directionId)?.shape_id;
+    const [tripId] = mintSchemeIds(
+      schemeFor({ route_id: scope.routeId, direction_id: scope.directionId, shape_id: shapeForNew }),
+      1, new Set(trips.map((t) => t.trip_id)),
+    );
+    const sameDir = trips.filter((t) => t.route_id === scope.routeId && t.direction_id === scope.directionId);
     addTrip({
       trip_id: tripId,
       route_id: scope.routeId,
       service_id: data.activeServiceId || services[0]?.serviceId || '',
       direction_id: scope.directionId,
-      trip_headsign: route?.route_short_name || '',
+      // Headsign is the destination, never the route name.
+      trip_headsign: defaultHeadsign(sameDir.map((t) => t.trip_headsign), data.orderedStops[data.orderedStops.length - 1]?.stop.stop_name) || '',
       shape_id: data.noShapeBucket
         ? undefined
         : data.effectiveShapeId ?? trips.find((t) => t.route_id === scope.routeId && t.direction_id === scope.directionId)?.shape_id,
@@ -470,156 +497,462 @@ export function TimetableGrid() {
     say(value === 'default' ? 'Cleared pickup/drop-off override' : 'Continuous pickup override applied to all trips');
   };
 
-  /* ---------- toolbar tools ---------- */
-  const patternRouteStops = useCallback((dir: 0 | 1, shapeId: string | undefined): RouteStop[] => {
-    if (!selectedRouteId) return [];
-    return [...routeStops
-      .filter((rs) => rs.route_id === selectedRouteId && rs.direction_id === dir && (shapeId ? rs.shape_id === shapeId : true))]
-      .sort((a, b) => a.stop_sequence - b.stop_sequence);
-  }, [selectedRouteId, routeStops]);
-
-  const mainGenShapeId = noShapeBucket ? undefined : (effectiveShapeId ?? undefined);
-  const mainPatternRouteStops = useMemo(() => patternRouteStops(directionId, mainGenShapeId), [patternRouteStops, directionId, mainGenShapeId]);
-  const shape = mainGenShapeId ? shapes.find((s) => s.shape_id === mainGenShapeId) : undefined;
-
-  const genPreview = useCallback((input: GenerateInput): GenerateValidation =>
-    validateGenerateParams({ startTime: input.startTime, endTime: input.endTime, headwaySecs: input.headwaySecs, runSecs: input.runSecs, routeStops: mainPatternRouteStops }),
-  [mainPatternRouteStops]);
-
-  const estimateRunMin = useCallback(
-    (avgSpeedMph: number) => Math.max(1, Math.round(estimateRunSecs({ shape, routeStops: mainPatternRouteStops, stops, avgSpeedMph }) / 60)),
-    [shape, mainPatternRouteStops, stops],
+  /* ---------- schedule tools ---------- */
+  // Shared data for the builder, the trip tools and the grid's derived
+  // columns: this route + day type's trips, their spans, and where each bus
+  // turns next.
+  const { byTrip } = useStopTimesIndex();
+  const featureSettings = useStore((s) => s.featureSettings);
+  const minLayoverSecs = (route?._min_layover_min ?? 5) * 60;
+  const freqIdSet = useMemo(() => new Set(frequencies.map((f) => f.trip_id)), [frequencies]);
+  const realShapeIds = mainData.realShapeIds;
+  const keyOf = useCallback((t: Trip): string => {
+    if (patterns.length === 0) return '';
+    return t.shape_id && realShapeIds.has(t.shape_id) ? t.shape_id : noShapeBucketId(t.direction_id);
+  }, [patterns.length, realShapeIds]);
+  const svcTrips = useMemo(
+    () => (selectedRouteId && activeServiceId ? trips.filter((t) => t.route_id === selectedRouteId && t.service_id === activeServiceId) : []),
+    [trips, selectedRouteId, activeServiceId],
   );
-  const currentRunMin = useMemo(() => {
-    const ref: PatternRef = { routeId: selectedRouteId || '', directionId, shapeId: mainGenShapeId };
-    const secs = currentPatternRunSecs(ref);
-    return secs ? Math.round(secs / 60) : 20;
-    // currentPatternRunSecs reads the store directly; trips/stopTimes are deps so
-    // a generate or re-time on this pattern refreshes the drawer's default.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedRouteId, directionId, mainGenShapeId, trips, stopTimes]);
+  const svcSpans = useMemo(
+    () => svcTrips.map((t) => ({ ...spanOf(t, byTrip.get(t.trip_id)), patternKey: keyOf(t) })),
+    [svcTrips, byTrip, keyOf],
+  );
+  const turnarounds = useMemo(() => computeTurnarounds(svcSpans, minLayoverSecs), [svcSpans, minLayoverSecs]);
+  const handEditedIds = useMemo(() => new Set(svcTrips.filter((t) => t._hand_edited).map((t) => t.trip_id)), [svcTrips]);
+  const routeIdx = useMemo(
+    () => (selectedRouteId ? routeRowsIndex(selectedRouteId, trips, stopTimes) : new Map<string, StopTime[]>()),
+    [selectedRouteId, trips, stopTimes],
+  );
+  const routeTripsAll = useMemo(() => trips.filter((t) => t.route_id === selectedRouteId), [trips, selectedRouteId]);
+  const metricsBefore = useMemo(() => (route && activeServiceId ? routeServiceMetrics({
+    route, serviceId: activeServiceId, trips: routeTripsAll, byTrip: routeIdx, frequencies, stops, minLayoverSecs, calendars, calendarDates,
+  }) : null), [route, activeServiceId, routeTripsAll, routeIdx, frequencies, stops, minLayoverSecs, calendars, calendarDates]);
 
-  // Generate lays out a fresh day of service, so when the pane already has trips
-  // the usual intent is to REPLACE them, not stack a second set on top. Apply
-  // therefore asks (Replace / Add / Cancel) whenever the scope is non-empty; an
-  // empty scope generates straight through. A frequency template counts as an
-  // existing trip, so re-generating over one prompts too.
-  const runGenerate = (input: GenerateInput, replace: boolean) => {
-    if (!selectedRouteId || !activeServiceId) return;
-    const doomed = replace ? routeTrips.map((t) => t.trip_id) : [];
-    // Mint new IDs against everything that will SURVIVE the replace, so names
-    // never collide with kept trips (other directions/services) yet still reuse
-    // the numbers freed up by the trips we're about to drop.
-    const params: GenerateTripsParams = {
-      routeId: selectedRouteId, directionId, shapeId: mainGenShapeId, serviceId: activeServiceId,
-      startTime: input.startTime, endTime: input.endTime, headwaySecs: input.headwaySecs, runSecs: input.runSecs,
-      mode: input.mode, routeStops: mainPatternRouteStops, stops, shape, headsign: route?.route_short_name || undefined,
-      tripIdPrefix: tripIdPrefixForRoute(route),
-      existingTripIds: generateExistingIds(trips.map((t) => t.trip_id), doomed, replace),
-    };
-    const result = generateTrips(params);
-    if (result.trips.length === 0) { say('Nothing to generate — check the inputs.'); return; }
-    setDrawer(null);
-    setModal(null);
-    withUndo(() => {
-      if (replace) {
-        for (const id of doomed) removeTrip(id); // drops the trip + its stop_times + frequencies
-      }
-      // Remember the average speed on the route (UI-only `_avg_speed_mph`,
-      // never exported) inside the same undo step, so the next Generate and
-      // the Shapes-tab runtime readout start from it.
-      if (route && Math.abs(input.avgSpeedMph - routeAvgSpeedMph(route)) > 1e-9) {
-        useStore.getState().updateRoute(route.route_id, {
-          _avg_speed_mph: Math.abs(input.avgSpeedMph - DEFAULT_AVG_SPEED_MPH) < 1e-9 ? undefined : input.avgSpeedMph,
-        });
-      }
-      const st = useStore.getState();
-      st.setTrips([...st.trips, ...result.trips]);
-      st.setStopTimes([...st.stopTimes, ...result.stopTimes]);
-      result.frequencies.forEach((f) => st.addFrequency(f));
-      const made = input.mode === 'frequency'
-        ? 'a reference trip + frequency window'
-        : `${result.trips.length} trip${result.trips.length === 1 ? '' : 's'}`;
-      if (replace) return `Replaced ${doomed.length} trip${doomed.length === 1 ? '' : 's'} with ${made}`;
-      return input.mode === 'frequency' ? 'Created a reference trip + frequency window' : `Generated ${made}`;
-    });
-  };
-
-  const applyGenerate = (input: GenerateInput) => {
-    if (!selectedRouteId || !activeServiceId) return;
-    if (routeTrips.length > 0) { setModal({ type: 'generate-confirm', input, existingCount: routeTrips.length }); return; }
-    runGenerate(input, false);
-  };
-
-  const applyRuntime = ({ runMin, scoped }: { runMin: number; scoped: boolean }) => {
-    if (!selectedRouteId || !activeServiceId) return;
-    const ref: PatternRef = scoped
-      ? { routeId: selectedRouteId, directionId, shapeId: mainGenShapeId, serviceId: activeServiceId }
-      : { routeId: selectedRouteId, directionId, shapeId: mainGenShapeId };
-    setDrawer(null);
-    withUndo(() => {
-      const n = applyPatternRunTime(ref, runMin * 60);
-      return `Re-timed ${n} trip${n === 1 ? '' : 's'} to a ${runMin}-min run${scoped ? ' (this service day only)' : ''}`;
-    });
-  };
-
-  // The "Set run time" drawer's Estimate mode: lay the whole pattern from the
-  // road network (same estimation service as the per-trip ◷ action), keeping
-  // each trip's start. Async (Map Matching); returns a status the drawer shows.
-  const applyEstimate = async ({ dwellSec, speedFactor, scoped }: { dwellSec: number; speedFactor: number; scoped: boolean }): Promise<{ ok: boolean; error?: string }> => {
-    if (!selectedRouteId || !activeServiceId) return { ok: false, error: 'Select a route first.' };
-    if (orderedStops.length < 2) return { ok: false, error: 'Add at least two stops to this pattern first.' };
-    const ref: PatternRef = scoped
-      ? { routeId: selectedRouteId, directionId, shapeId: mainGenShapeId, serviceId: activeServiceId }
-      : { routeId: selectedRouteId, directionId, shapeId: mainGenShapeId };
-    let cum: number[] | null;
-    try {
-      cum = await estimateStopTravelByRoad(orderedStops.map((c) => [c.stop.stop_lon, c.stop.stop_lat] as [number, number]));
-    } catch {
-      return { ok: false, error: 'Something went wrong estimating times. Please try again.' };
+  // Ordered stops of any pattern on this route (the builder's return leg, the
+  // run-time tool's companion pattern), mirroring useTimetableData.
+  const patternStopsFor = useCallback((dir: 0 | 1, key: string): PatternStop[] => {
+    if (!selectedRouteId) return [];
+    const list = key === ''
+      ? routeStops.filter((rs) => rs.route_id === selectedRouteId && rs.direction_id === dir)
+      : isNoShapeBucket(key)
+        ? routeStops.filter((rs) => rs.route_id === selectedRouteId && rs.direction_id === dir && (!rs.shape_id || !realShapeIds.has(rs.shape_id)))
+        : routeStops.filter((rs) => rs.route_id === selectedRouteId && rs.shape_id === key);
+    const ordered = [...list].sort((a, b) => a.stop_sequence - b.stop_sequence);
+    const seqs = ordered.map((rs) => rs.stop_sequence);
+    const ids = trips.filter((t) => t.route_id === selectedRouteId && t.direction_id === dir && keyOf(t) === key).map((t) => t.trip_id);
+    const tps = computeTimepointSeqs(seqs, ids, (id) => byTrip.get(id));
+    const out: PatternStop[] = [];
+    for (const rs of ordered) {
+      const s = stops.find((x) => x.stop_id === rs.stop_id);
+      if (s) out.push({ stopId: s.stop_id, seq: rs.stop_sequence, name: s.stop_name, lat: s.stop_lat, lon: s.stop_lon, timepoint: tps.has(rs.stop_sequence) });
     }
-    if (!cum) return { ok: false, error: "Couldn't match this pattern to the road network. Try again, or set times manually." };
-    const os = orderedStops.map((c) => ({ stopId: c.stop.stop_id, seq: c.seq }));
-    const snap = snapshotFeed();
-    const n = applyPatternEstimate(ref, os, cum, { dwellSec, speedFactor });
-    if (n === 0) return { ok: false, error: 'No trips with times to estimate on this pattern.' };
-    setDrawer(null);
-    undoToast(`Estimated times for ${n} trip${n === 1 ? '' : 's'} from the road network`, snap);
-    return { ok: true };
+    return out;
+  }, [selectedRouteId, routeStops, realShapeIds, trips, keyOf, byTrip, stops]);
+
+  const lengthOf = useCallback((key: string, ps: PatternStop[]) => {
+    const sh = key && !isNoShapeBucket(key) ? shapes.find((s) => s.shape_id === key) : undefined;
+    const km = shapeLengthKm(sh);
+    if (km > 0) return km * 1000;
+    const cum = cumulativeStopDistanceM(ps);
+    return cum[cum.length - 1] ?? 0;
+  }, [shapes]);
+
+  const schemeFor = useCallback((t: Pick<Trip, 'direction_id' | 'shape_id' | 'route_id'>) => {
+    const key = keyOf(t as Trip);
+    const routeAll = trips.filter((x) => x.route_id === t.route_id);
+    const pat = routeAll.filter((x) => x.direction_id === t.direction_id && keyOf(x) === key);
+    return resolveTripIdScheme(pat.map((x) => x.trip_id), routeAll.map((x) => x.trip_id), tripIdPrefixForRoute(route));
+  }, [keyOf, trips, route]);
+
+  const existingFor = (t: Trip): ExistingTrip => {
+    const sp = spanOf(t, byTrip.get(t.trip_id));
+    const windows = frequenciesByTrip.get(t.trip_id);
+    return {
+      tripId: t.trip_id,
+      directionId: t.direction_id,
+      patternKey: keyOf(t),
+      startSec: sp.startSec,
+      endSec: sp.endSec,
+      handEdited: !!t._hand_edited,
+      frequencyWindows: windows?.length
+        ? windows.map((w) => ({ startSec: gtfsTimeToSeconds(w.start_time), endSec: gtfsTimeToSeconds(w.end_time) }))
+        : undefined,
+      rows: (byTrip.get(t.trip_id) ?? []).map((r) => ({ seq: r.stop_sequence, arr: r.arrival_time, dep: r.departure_time })),
+    };
   };
 
-  const applyRepeat = ({ headway, copies }: { headway: number; copies: number }) => {
-    // Copy the last TIMED trip: "+ Add trip" seeds blank trips, which sort last.
-    const last = lastTimedTrip(routeTrips, mainData.getStartSec);
-    if (!last) return;
-    const lastTrip = last.trip;
+  const builderDirection = (dir: 0 | 1, key: string, ps: PatternStop[]): BuilderDirection => {
+    const patTrips = svcTrips.filter((t) => t.direction_id === dir && keyOf(t) === key);
+    const allPat = trips.filter((t) => t.route_id === selectedRouteId && t.direction_id === dir && keyOf(t) === key);
+    const realShape = key && !isNoShapeBucket(key) ? key : undefined;
+    return {
+      label: route ? directionName(route, dir) : `Direction ${dir}`,
+      lengthM: lengthOf(key, ps),
+      detected: detectSchedule(patTrips.filter((t) => !freqIdSet.has(t.trip_id)).map((t) => spanOf(t, byTrip.get(t.trip_id)))),
+      pattern: {
+        routeId: selectedRouteId || '',
+        directionId: dir,
+        patternKey: key,
+        shapeId: realShape,
+        serviceId: activeServiceId || '',
+        stops: ps,
+        headsign: defaultHeadsign(allPat.map((t) => t.trip_headsign), ps[ps.length - 1]?.name),
+        idScheme: schemeFor({ route_id: selectedRouteId || '', direction_id: dir, shape_id: realShape ?? (isNoShapeBucket(key) ? undefined : undefined) }),
+      },
+    };
+  };
+
+  const builderContext: BuilderContext | null = useMemo(() => {
+    if (drawer !== 'build' || !route || !selectedRouteId || !activeServiceId) return null;
+    const mainKey = effectiveShapeId ?? '';
+    const mainStops = patternStopsFor(directionId, mainKey);
+    const primary = builderDirection(directionId, mainKey, mainStops);
+    // The return leg: an opposite-direction pattern, preferring one that
+    // starts where this one ends, then the busiest.
+    const opp: 0 | 1 = directionId === 0 ? 1 : 0;
+    let paired: BuilderDirection | null = null;
+    let pairedUnavailable: string | undefined;
+    const candidates = patterns.length === 0 ? [{ shapeId: '', directionId: opp }] : patterns.filter((p) => p.directionId === opp);
+    const lastStop = mainStops[mainStops.length - 1]?.stopId;
+    const ranked = candidates
+      .map((p) => ({ p, ps: patternStopsFor(opp, p.shapeId), n: svcTrips.filter((t) => t.direction_id === opp && keyOf(t) === p.shapeId).length }))
+      .filter((x) => x.ps.length >= 2)
+      .sort((a, b) => Number(b.ps[0]?.stopId === lastStop) - Number(a.ps[0]?.stopId === lastStop) || b.n - a.n);
+    if (ranked.length > 0) paired = builderDirection(opp, ranked[0].p.shapeId, ranked[0].ps);
+    else pairedUnavailable = `No stops in the ${directionName(route, opp)} direction yet. Add them in Routes › Stops to build return trips.`;
+    const enc = resolveScheduleEncoding(featureSettings.scheduleEncoding, trips, frequencies, selectedRouteId);
+    const autoBlock = enc.encoding === 'frequency'
+      ? { ok: false as const, reason: 'Frequency-based trips stand in for many departures and can\'t be blocked.' }
+      : canAutoBlock(trips, selectedRouteId, activeServiceId);
+    return {
+      ctx: `${route.route_short_name || route.route_long_name || route.route_id} · ${directionName(route, directionId)} · ${serviceLabel(activeServiceId)}`,
+      primary,
+      paired,
+      pairedUnavailable,
+      existing: svcTrips.map(existingFor),
+      allTripIds: new Set(trips.map((t) => t.trip_id)),
+      encoding: enc.encoding,
+      encodingFromSetting: enc.fromSetting,
+      rememberedLayoverMin: route._min_layover_min,
+      autoBlock,
+      unitSystem,
+      estimateDefaults: ESTIMATE_DEFAULTS,
+      estimateRoad: (ps) => cachedRoadEstimate(ps.map((p) => [p.lon, p.lat] as [number, number])),
+      metrics: (plan) => {
+        const before = metricsBefore ?? { trips: 0, vehicles: 0, revHoursPerDay: 0, annualCost: 0 };
+        if (!plan) return { before, after: null };
+        const after = afterPlan(routeTripsAll, routeIdx, frequencies.filter((f) => routeIdx.has(f.trip_id)), plan);
+        return {
+          before,
+          after: routeServiceMetrics({
+            route, serviceId: activeServiceId, trips: after.trips, byTrip: after.byTrip, frequencies: after.frequencies,
+            stops, minLayoverSecs: (route._min_layover_min ?? 5) * 60, calendars, calendarDates,
+          }),
+        };
+      },
+    };
+    // Rebuilt only when the builder opens or the feed under it changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawer, route, selectedRouteId, activeServiceId, effectiveShapeId, directionId, patterns, trips, byTrip, frequencies, featureSettings.scheduleEncoding, metricsBefore]);
+
+  const applyBuild = ({ plan, autoBlockMinLayoverSecs, layoverMin }: BuilderApply) => {
+    if (!selectedRouteId || !activeServiceId) return;
+    const snap = snapshotFeed();
+    const res = commitBuildPlan(plan, {
+      routeId: selectedRouteId,
+      serviceId: activeServiceId,
+      autoBlock: autoBlockMinLayoverSecs == null ? null : { minLayoverSecs: autoBlockMinLayoverSecs },
+      routePatch: route && route._min_layover_min !== layoverMin ? { _min_layover_min: layoverMin } : undefined,
+    });
+    setDrawer(null);
+    const t = planTotals(plan);
+    const parts = [`Added ${t.added} trip${t.added === 1 ? '' : 's'}`];
+    if (t.removed) parts.push(`removed ${t.removed}`);
+    if (t.retimed) parts.push(`re-timed ${t.retimed}`);
+    if (t.protectedHandEdited) parts.push(`kept ${t.protectedHandEdited} hand-edited`);
+    if (res.blocks != null) parts.push(`${res.blocks} bus${res.blocks === 1 ? '' : 'es'} blocked`);
+    else if (res.autoBlockSkipped) parts.push('blocks kept (shared with another route)');
+    undoToast(parts.join(' · '), snap);
+  };
+
+  // Open the builder when another panel asks (Route › Trips › Build schedule).
+  const toolRequest = useStore((s) => s.timetableToolRequest);
+  useEffect(() => {
+    if (toolRequest !== 'build' || !route) return;
+    useStore.getState().requestTimetableTool(null);
+    setDrawer('build');
+  }, [toolRequest, route]);
+
+  /* ---------- the selection-or-view scope (F11) ---------- */
+  const scopeIds = useMemo(
+    () => (effectiveSelection.size > 0 ? new Set(effectiveSelection) : new Set(visibleTripIds)),
+    [effectiveSelection, visibleTripIds],
+  );
+  const scopeTrips = useMemo(() => trips.filter((t) => scopeIds.has(t.trip_id)), [trips, scopeIds]);
+  const scopeLabel = (() => {
+    const n = scopeIds.size;
+    if (!route) return `${n} trips`;
+    if (effectiveSelection.size > 0) {
+      if (n === 1) return [...scopeIds][0];
+      return `${n} selected trips`;
+    }
+    const where = oppositeOpen && hasOpposite ? 'in view' : `${serviceLabel(activeServiceId)} ${directionName(route, directionId)}`;
+    return n === 1 ? `the ${where} trip` : `all ${n} ${where} trips`;
+  })();
+
+  /* ---------- Copy ---------- */
+  const copySources = useMemo(() => scopeTrips
+    .map((t) => ({ trip: t, rows: byTrip.get(t.trip_id) ?? [], windows: frequencies.filter((f) => f.trip_id === t.trip_id) }))
+    .sort((a, b) => (tripStartSec(a.rows) ?? 0) - (tripStartSec(b.rows) ?? 0)), [scopeTrips, byTrip, frequencies]);
+  const mainDetectedHeadway = useMemo(
+    () => detectSchedule(routeTrips.map((t) => spanOf(t, byTrip.get(t.trip_id)))).headwaySecs,
+    [routeTrips, byTrip],
+  );
+  const copyPreview = useCallback((copies: number, offsetMin: number) => planCopy({
+    sources: copySources, copies, offsetSecs: offsetMin * 60, existing: svcSpans.map((s) => ({ ...s, patternKey: s.patternKey })),
+    schemeFor, allTripIds: new Set(trips.map((t) => t.trip_id)),
+  }), [copySources, svcSpans, schemeFor, trips]);
+  const applyCopy = (copies: number, offsetMin: number) => {
+    const plan = copyPreview(copies, offsetMin);
+    if (!plan.ok) return;
     setDrawer(null);
     withUndo(() => {
-      // A frequency template's copies keep its windows (shifted).
-      repeatTrip(lastTrip.trip_id, headway, copies, tripIdPrefixForRoute(route), new Set(trips.map((t) => t.trip_id)));
-      return `Added ${copies} trip${copies === 1 ? '' : 's'}`;
-    }, 'repeat last trip');
+      const st = useStore.getState();
+      st.setTrips([...st.trips, ...plan.trips]);
+      st.setStopTimes([...st.stopTimes, ...plan.stopTimes]);
+      if (plan.frequencies.length) st.setFrequencies([...st.frequencies, ...plan.frequencies]);
+      return `Copied ${plan.trips.length} trip${plan.trips.length === 1 ? '' : 's'}`;
+    }, 'copy trips');
   };
 
+  /* ---------- Run time ---------- */
+  // Pattern groups in scope (the main pattern, plus the companion's when the
+  // split is open and nothing is ticked), each with its road estimate.
+  const runGroups = useMemo(() => {
+    const m = new Map<string, { dir: 0 | 1; key: string; tripIds: string[] }>();
+    for (const t of scopeTrips) {
+      const k = `${t.direction_id}\u0000${keyOf(t)}`;
+      const g = m.get(k) ?? { dir: t.direction_id, key: keyOf(t), tripIds: [] };
+      g.tripIds.push(t.trip_id);
+      m.set(k, g);
+    }
+    return [...m.values()].map((g) => {
+      const ps = patternStopsFor(g.dir, g.key);
+      return { ...g, stops: ps, lengthM: lengthOf(g.key, ps) };
+    });
+  }, [scopeTrips, keyOf, patternStopsFor, lengthOf]);
+  const [roadByKey, setRoadByKey] = useState<Record<string, number[] | null | 'loading'>>({});
+  useEffect(() => {
+    if (drawer !== 'runtime') return;
+    for (const g of runGroups) {
+      const k = g.stops.map((s) => `${s.lat},${s.lon}`).join(';');
+      if (roadByKey[k] !== undefined || g.stops.length < 2) continue;
+      setRoadByKey((r) => ({ ...r, [k]: 'loading' }));
+      cachedRoadEstimate(g.stops.map((s) => [s.lon, s.lat] as [number, number]))
+        .then((cum) => setRoadByKey((r) => ({ ...r, [k]: cum })))
+        .catch(() => setRoadByKey((r) => ({ ...r, [k]: null })));
+    }
+  }, [drawer, runGroups, roadByKey]);
+  const roadOf = (g: { stops: PatternStop[] }) => roadByKey[g.stops.map((s) => `${s.lat},${s.lon}`).join(';')];
+  const roadReady = runGroups.length > 0 && runGroups.every((g) => Array.isArray(roadOf(g)));
+  const roadFailed = runGroups.some((g) => roadOf(g) === null);
+  const mainGroupRoad = runGroups[0] ? roadOf(runGroups[0]) : undefined;
+  const roadMin = Array.isArray(mainGroupRoad)
+    ? Math.round(profileTotal(roadProfile(mainGroupRoad, ESTIMATE_DEFAULTS.dwellSec, ESTIMATE_DEFAULTS.speedFactor)) / 60)
+    : null;
+  // Same-pattern trips on OTHER day types: opt-in scope widening (F19). Only
+  // offered when nothing is ticked (a selection is already explicit).
+  const otherDayTrips = useMemo(() => {
+    if (effectiveSelection.size > 0 || !selectedRouteId) return [];
+    const keys = new Set(runGroups.map((g) => `${g.dir}\u0000${g.key}`));
+    return trips.filter((t) => t.route_id === selectedRouteId && t.service_id !== activeServiceId && keys.has(`${t.direction_id}\u0000${keyOf(t)}`));
+  }, [effectiveSelection.size, selectedRouteId, runGroups, trips, activeServiceId, keyOf]);
+  const otherDaysLabel = useMemo(() => {
+    const ids = [...new Set(otherDayTrips.map((t) => t.service_id))];
+    return ids.map((id) => serviceLabel(id)).join(', ') || 'other day types';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [otherDayTrips, services]);
+
+  const runTimePlan = useCallback((args: { method: RunTimeMethod; targetSecs: number; overwrite: boolean; otherDays: boolean }): RunTimePlan => {
+    const merged: RunTimePlan = { ok: true, rows: new Map(), changed: [], unchanged: [], skippedHandEdited: [], skippedNoTimes: [], oldRun: null, newRun: null };
+    const olds: number[] = [];
+    const news: number[] = [];
+    for (const g of runGroups) {
+      const ids = new Set(g.tripIds);
+      if (args.otherDays) for (const t of otherDayTrips) if (t.direction_id === g.dir && keyOf(t) === g.key) ids.add(t.trip_id);
+      const road = roadOf(g);
+      const profile = Array.isArray(road)
+        ? roadProfile(road, ESTIMATE_DEFAULTS.dwellSec, ESTIMATE_DEFAULTS.speedFactor)
+        : distanceProfile(g.stops);
+      // total/speed are full-pattern figures; a group of another length gets
+      // the same average speed rather than the same minutes.
+      const target = args.method === 'road' ? 0
+        : g === runGroups[0] || runGroups[0].lengthM <= 0 ? args.targetSecs
+        : Math.round((args.targetSecs * (g.lengthM / runGroups[0].lengthM)) / 60) * 60;
+      const p = planRunTime({
+        trips: [...ids].map((id) => ({ tripId: id, handEdited: !!trips.find((t) => t.trip_id === id)?._hand_edited, rows: byTrip.get(id) ?? [] })),
+        patternSeqs: g.stops.map((s) => s.seq),
+        profile,
+        method: args.method,
+        targetSecs: target,
+        overwriteHandEdited: args.overwrite,
+      });
+      if (!p.ok) return { ...merged, ok: false, error: p.error };
+      for (const [k, v] of p.rows) merged.rows.set(k, v);
+      merged.changed.push(...p.changed);
+      merged.unchanged.push(...p.unchanged);
+      merged.skippedHandEdited.push(...p.skippedHandEdited);
+      merged.skippedNoTimes.push(...p.skippedNoTimes);
+      for (const id of ids) {
+        const o = tripRunSecs(byTrip.get(id) ?? []);
+        if (o != null) olds.push(o);
+        const nRows = p.rows.get(id);
+        const nr = nRows ? tripRunSecs(nRows) : o;
+        if (nr != null && !p.skippedHandEdited.includes(id)) news.push(nr);
+      }
+    }
+    const rng = (xs: number[]) => {
+      if (!xs.length) return null;
+      const s = [...xs].sort((a, b) => a - b);
+      return { min: s[0], max: s[s.length - 1], median: s[Math.floor(s.length / 2)] };
+    };
+    merged.oldRun = rng(olds);
+    merged.newRun = rng(news);
+    return merged;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runGroups, otherDayTrips, roadByKey, trips, byTrip, keyOf]);
+
+  const layoverAfter = (rows: Map<string, StopTime[]>) => {
+    const spans = svcTrips.map((t) => ({ ...spanOf(t, rows.get(t.trip_id) ?? byTrip.get(t.trip_id)), patternKey: keyOf(t) }));
+    return shortestLayover(computeTurnarounds(spans, minLayoverSecs));
+  };
+
+  const runTimePreview = useCallback((args: { method: RunTimeMethod; targetSecs: number; overwrite: boolean; otherDays: boolean }): RunTimePreview => {
+    const plan = runTimePlan(args);
+    const st = useStore.getState();
+    const after = plan.ok && plan.rows.size > 0 ? withRunTimeRows(st.stopTimes, plan) : st.stopTimes;
+    return {
+      plan,
+      newOverlaps: plan.ok && plan.rows.size > 0 ? newBlockOverlaps(st.trips, st.frequencies, st.stopTimes, after).length : 0,
+      shortestLayoverBefore: shortestLayover(turnarounds),
+      shortestLayoverAfter: plan.ok ? layoverAfter(plan.rows) : null,
+      minLayoverSecs,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runTimePlan, turnarounds, minLayoverSecs, svcTrips]);
+
+  const applyRunTime = (args: { method: RunTimeMethod; targetSecs: number; overwrite: boolean; otherDays: boolean }) => {
+    const plan = runTimePlan(args);
+    if (!plan.ok || plan.rows.size === 0) return;
+    setDrawer(null);
+    withUndo(() => {
+      const st = useStore.getState();
+      st.setStopTimes(withRunTimeRows(st.stopTimes, plan));
+      if (args.overwrite) {
+        const changed = new Set(plan.changed);
+        st.setTrips(st.trips.map((t) => {
+          if (!changed.has(t.trip_id) || !t._hand_edited) return t;
+          const next = { ...t };
+          delete next._hand_edited;
+          return next;
+        }));
+      }
+      const n = plan.changed.length;
+      return `Re-timed ${n} trip${n === 1 ? '' : 's'}${plan.skippedHandEdited.length ? ` · kept ${plan.skippedHandEdited.length} hand-edited` : ''}`;
+    }, 'set run time');
+  };
+
+  /* ---------- Day type (copy or move to another service) ---------- */
+  const dayTypeClashes = useCallback((target: string) => {
+    const starts = new Set<string>();
+    for (const t of trips) {
+      if (t.route_id !== selectedRouteId || t.service_id !== target) continue;
+      const s = tripStartSec(byTrip.get(t.trip_id));
+      if (s != null) starts.add(`${t.direction_id}\u0000${keyOf(t)}\u0000${s}`);
+    }
+    return scopeTrips.filter((t) => {
+      const s = tripStartSec(byTrip.get(t.trip_id));
+      return s != null && starts.has(`${t.direction_id}\u0000${keyOf(t)}\u0000${s}`);
+    }).length;
+  }, [trips, selectedRouteId, byTrip, keyOf, scopeTrips]);
+  const applyDayType = (target: string, action: 'move' | 'copy') => {
+    const ids = new Set(scopeIds);
+    setDrawer(null);
+    withUndo(() => {
+      const st = useStore.getState();
+      if (action === 'move') {
+        // Blocks are per day type: a moved trip leaves its block behind.
+        st.setTrips(st.trips.map((t) => {
+          if (!ids.has(t.trip_id)) return t;
+          const next = { ...t, service_id: target };
+          delete next.block_id;
+          return next;
+        }));
+        return `Moved ${ids.size} trip${ids.size === 1 ? '' : 's'} to ${serviceLabel(target)}`;
+      }
+      const plan = planCopy({
+        sources: copySources, copies: 1, offsetSecs: 60, existing: [], schemeFor, allTripIds: new Set(st.trips.map((t) => t.trip_id)),
+      });
+      if (!plan.ok) return plan.error;
+      // planCopy shifts copy k by k × offset; undo the 1-minute shift here so
+      // the day-type copy keeps every time exactly.
+      const back = (t: string) => (t ? secondsToGtfsTime(gtfsTimeToSeconds(t) - 60) : t);
+      st.setTrips([...st.trips, ...plan.trips.map((t) => ({ ...t, service_id: target }))]);
+      st.setStopTimes([...st.stopTimes, ...plan.stopTimes.map((r) => ({ ...r, arrival_time: back(r.arrival_time), departure_time: back(r.departure_time) }))]);
+      if (plan.frequencies.length) {
+        st.setFrequencies([...st.frequencies, ...plan.frequencies.map((f) => ({ ...f, start_time: back(f.start_time), end_time: back(f.end_time) }))]);
+      }
+      return `Copied ${plan.trips.length} trip${plan.trips.length === 1 ? '' : 's'} to ${serviceLabel(target)}`;
+    }, action === 'move' ? 'move trips to day type' : 'copy trips to day type');
+  };
+
+  /* ---------- Delete (selection only) ---------- */
+  const deleteSelected = () => {
+    const ids = new Set(effectiveSelection);
+    if (ids.size === 0) return;
+    setSelectedTrips(new Set());
+    withUndo(() => {
+      const st = useStore.getState();
+      st.setTrips(st.trips.filter((t) => !ids.has(t.trip_id)));
+      st.setStopTimes(st.stopTimes.filter((r) => !ids.has(r.trip_id)));
+      if (st.frequencies.some((f) => ids.has(f.trip_id))) st.setFrequencies(st.frequencies.filter((f) => !ids.has(f.trip_id)));
+      const tr = withoutTranslationsFor(st.translations, 'trips', ids);
+      if (tr !== st.translations) st.setTranslations(tr);
+      return `Deleted ${ids.size} trip${ids.size === 1 ? '' : 's'}`;
+    }, 'delete trips');
+  };
+
+  /* ---------- Shift ---------- */
   // Shift trips: preview on every keystroke from the live feed, then apply as
   // one withUndo step (snapshot toast Undo + one history transaction). Block
   // assignments are never touched; a shift that makes a block overlap is named
   // in the drawer and the toast, and the Blocks Gantt (which derives from the
-  // same stop_times) re-flags it live.
+  // same stop_times) re-flags it live. Acts on the selection, else every trip
+  // in view.
   const shiftPreview = useCallback((deltaMin: number): ShiftPreview => {
     const st = useStore.getState();
-    const plan = planShiftTrips(st.stopTimes, st.frequencies, effectiveSelection, deltaMin, visibleTripIds);
-    const blockedTripCount = st.trips.filter((t) => t.block_id && effectiveSelection.has(t.trip_id)).length;
-    if (!plan.ok) return { ok: false, error: plan.error, tripCount: effectiveSelection.size, windowCount: 0, blockedTripCount, newOverlaps: [] };
+    const plan = planShiftTrips(st.stopTimes, st.frequencies, scopeIds, deltaMin, visibleTripIds);
+    const blockedTripCount = st.trips.filter((t) => t.block_id && scopeIds.has(t.trip_id)).length;
+    if (!plan.ok) return { ok: false, error: plan.error, tripCount: scopeIds.size, windowCount: 0, blockedTripCount, newOverlaps: [] };
     const newOverlaps = blockedTripCount > 0 ? newBlockOverlaps(st.trips, st.frequencies, st.stopTimes, plan.stopTimes) : [];
-    return { ok: true, tripCount: plan.tripCount, windowCount: plan.windowCount, blockedTripCount, newOverlaps };
+    const shifted = new Map<string, StopTime[]>();
+    for (const r of plan.stopTimes) {
+      if (!scopeIds.has(r.trip_id)) continue;
+      const a = shifted.get(r.trip_id);
+      if (a) a.push(r); else shifted.set(r.trip_id, [r]);
+    }
+    return {
+      ok: true, tripCount: plan.tripCount, windowCount: plan.windowCount, blockedTripCount, newOverlaps,
+      shortestLayoverBefore: shortestLayover(turnarounds), shortestLayoverAfter: layoverAfter(shifted), minLayoverSecs,
+    };
     // Reads the store directly; trips/stopTimes/frequencies are deps so the
     // drawer's memoized preview refreshes when the feed changes under it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveSelection, visibleTripIds, trips, stopTimes, frequencies]);
+  }, [scopeIds, visibleTripIds, trips, stopTimes, frequencies, turnarounds, minLayoverSecs]);
 
   const applyShift = (deltaMin: number) => {
-    const ids = new Set(effectiveSelection);
+    const ids = new Set(scopeIds);
     const preview = shiftPreview(deltaMin);
     if (!preview.ok) return;
     setDrawer(null);
@@ -635,6 +968,7 @@ export function TimetableGrid() {
 
   const onTool = (id: ToolId) => {
     if (id === 'removeall') setModal({ type: 'removeall' });
+    else if (id === 'delete') deleteSelected();
     else setDrawer((d) => (d === id ? null : id));
   };
 
@@ -658,73 +992,6 @@ export function TimetableGrid() {
     st.setRouteDetailTab('stops');
     st.setSidebarSection('routes');
     st.setRightRailOpen(true);
-  };
-
-  /* ---------- modal confirms ---------- */
-  const [dupStartTime, setDupStartTime] = useState('');
-  const [estStart, setEstStart] = useState('08:00');
-  const [estDwell, setEstDwell] = useState(ESTIMATE_DEFAULTS.dwellSec);
-  const [estSpeed, setEstSpeed] = useState(ESTIMATE_DEFAULTS.speedFactor);
-  const [estimating, setEstimating] = useState(false);
-  const [estError, setEstError] = useState<string | null>(null);
-
-  // Seed the duplicate / estimate dialogs when they open.
-  useEffect(() => {
-    if (modal?.type === 'duplicate') {
-      const d = paneData(modal.paneId);
-      const first = d.getFirstDisplayedTime(modal.tripId);
-      setDupStartTime(first ? formatTimeShort(secondsToGtfsTime(gtfsTimeToSeconds(first) + 3600)) : '');
-    } else if (modal?.type === 'estimate') {
-      const d = paneData(modal.paneId);
-      const first = d.getFirstDisplayedTime(modal.tripId);
-      setEstStart(first ? formatTimeShort(first) : '08:00');
-      setEstError(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modal]);
-
-  const confirmDuplicate = () => {
-    if (modal?.type !== 'duplicate') return;
-    const normalized = normalizeTimeInput(dupStartTime);
-    if (!normalized) return;
-    const d = paneData(modal.paneId);
-    const firstTime = d.getFirstDisplayedTime(modal.tripId);
-    const offsetMinutes = Math.round((gtfsTimeToSeconds(normalized) - gtfsTimeToSeconds(firstTime)) / 60);
-    const newId = mintTripId(tripIdPrefixForRoute(route), new Set(trips.map((t) => t.trip_id)));
-    duplicateTrip(modal.tripId, newId, offsetMinutes);
-    setModal(null);
-    say(`Duplicated ${modal.tripId} at ${normalized}`);
-  };
-
-  const confirmEstimate = async () => {
-    if (modal?.type !== 'estimate') return;
-    const d = paneData(modal.paneId);
-    const normalized = normalizeTimeInput(estStart);
-    if (!normalized) { setEstError('Enter a valid start time, e.g. 08:00.'); return; }
-    if (d.orderedStops.length < 2) { setEstError('Add at least two stops to this route first.'); return; }
-    setEstimating(true);
-    setEstError(null);
-    try {
-      const coords = d.orderedStops.map((c) => [c.stop.stop_lon, c.stop.stop_lat] as [number, number]);
-      const cum = await estimateStopTravelByRoad(coords);
-      if (!cum) { setEstError("Couldn't match this route to the road network. Try again, or set times manually."); return; }
-      const timings = layoutStopTimes(cum, { startSec: gtfsTimeToSeconds(normalized), dwellSec: Math.max(0, estDwell), speedFactor: Math.max(0.1, estSpeed) });
-      const snap = snapshotFeed();
-      timings.forEach((t, i) => {
-        const col = d.orderedStops[i];
-        if (!d.findStopTime(modal.tripId, col.seq)) return; // don't un-skip
-        setStopTime(modal.tripId, col.stop.stop_id, col.seq, {
-          arrival_time: secondsToGtfsTime(t.arrivalSec), departure_time: secondsToGtfsTime(t.departureSec),
-        });
-      });
-      const doneMsg = `Estimated times for ${modal.tripId} from the road network`;
-      setModal(null);
-      undoToast(doneMsg, snap);
-    } catch {
-      setEstError('Something went wrong estimating times. Please try again.');
-    } finally {
-      setEstimating(false);
-    }
   };
 
   const applyTargets = useMemo(() => {
@@ -814,15 +1081,7 @@ export function TimetableGrid() {
   const allTripIds = trips.map((t) => t.trip_id);
   const ctxLabel = `${route.route_short_name || route.route_long_name || route.route_id} · ${directionName(route, directionId)} · ${serviceLabel(activeServiceId)}`;
   const siblingWithTrips = mainData.serviceIdsWithTrips.find((sid) => sid !== activeServiceId);
-  const shiftCtx = (() => {
-    const inMain = routeTrips.filter((t) => effectiveSelection.has(t.trip_id)).length;
-    const inOpp = effectiveSelection.size - inMain;
-    const where = inMain > 0 && inOpp > 0
-      ? `${directionName(route, directionId)} + ${directionName(route, companionDir)}`
-      : directionName(route, inOpp > 0 ? companionDir : directionId);
-    const n = effectiveSelection.size;
-    return `${n} selected trip${n === 1 ? '' : 's'} · ${route.route_short_name || route.route_long_name || route.route_id} · ${where} · ${serviceLabel(activeServiceId)}`;
-  })();
+  const shiftCtx = `${scopeLabel} · ${route.route_short_name || route.route_long_name || route.route_id}`;
 
   const renderMainPane = () => {
     if (!mainData.hasStops) {
@@ -840,10 +1099,10 @@ export function TimetableGrid() {
           </div>
           <div className="font-heading font-extrabold text-base text-dark-brown">No trips yet</div>
           <div className="text-[13px] text-warm-gray max-w-[360px] leading-relaxed">
-            Generate a service pattern to get started — set a window and a headway, and we&rsquo;ll lay out the whole day.
+            Set the first departure and a headway; the road network fills in the run time and the return trips.
           </div>
           <div className="flex gap-2.5 mt-3.5 flex-wrap justify-center">
-            <Button variant="primary" icon="✨" onClick={() => setDrawer('generate')}>Generate trips</Button>
+            <Button variant="primary" icon="✨" onClick={() => setDrawer('build')}>Build schedule</Button>
             <Button variant="secondary" icon="+" onClick={() => onAddTrip('main')}>Add a single trip</Button>
             {siblingWithTrips && (
               <Button variant="secondary" icon="⧉" onClick={() => handleCopyFromService(siblingWithTrips)}>
@@ -874,6 +1133,9 @@ export function TimetableGrid() {
         onRestore={(tripId, seq, stopId) => setStopTime(tripId, stopId, seq, { arrival_time: '', departure_time: '' })}
         onRename={(tripId, id) => onRename(tripId, id)}
         onRowAction={(a, tripId) => onRowAction('main', a, tripId)}
+        turnarounds={turnarounds}
+        minLayoverSecs={minLayoverSecs}
+        handEdited={handEditedIds}
         onAddTrip={() => onAddTrip('main')}
         onToggleRowActions={() => setRowActions(rowActions === 'strip' ? 'menu' : 'strip')}
         onToggleHeadways={() => setHeadwayHints(!headwayHints)}
@@ -914,6 +1176,9 @@ export function TimetableGrid() {
         onRestore={(tripId, seq, stopId) => setStopTime(tripId, stopId, seq, { arrival_time: '', departure_time: '' })}
         onRename={(tripId, id) => onRename(tripId, id)}
         onRowAction={(a, tripId) => onRowAction('opp', a, tripId)}
+        turnarounds={turnarounds}
+        minLayoverSecs={minLayoverSecs}
+        handEdited={handEditedIds}
         onAddTrip={() => onAddTrip('opp')}
         onToggleRowActions={() => setRowActions(rowActions === 'strip' ? 'menu' : 'strip')}
         onToggleHeadways={() => setHeadwayHints(!headwayHints)}
@@ -988,24 +1253,53 @@ export function TimetableGrid() {
         onEditStops={onEditStops}
         onTool={onTool}
         selectedCount={effectiveSelection.size}
+        scopeCount={visibleTripIds.size}
         onClearSelection={() => setSelectedTrips(new Set())}
+        summary={metricsBefore && routeTrips.length + oppData.routeTrips.length > 0 ? metricsBefore : null}
       />
 
-      {drawer === 'generate' && (
-        <GenerateDrawer ctx={ctxLabel} initialSpeedMph={routeAvgSpeedMph(route)} unitSystem={unitSystem} estimateRunMin={estimateRunMin} getPreview={genPreview} onApply={applyGenerate} onCancel={() => setDrawer(null)} />
+      {drawer === 'build' && builderContext && (
+        <ScheduleBuilder c={builderContext} onApply={applyBuild} onCancel={() => setDrawer(null)} />
       )}
-      {drawer === 'runtime' && (
-        <RuntimeDrawer ctx={ctxLabel} currentRun={currentRunMin} tripCount={routeTrips.length} estimateDefaults={ESTIMATE_DEFAULTS} onApply={applyRuntime} onEstimate={applyEstimate} onCancel={() => setDrawer(null)} />
-      )}
-      {drawer === 'repeat' && (
-        <RepeatDrawer
-          lastSec={lastTimedTrip(routeTrips, mainData.getStartSec)?.startSec ?? null}
-          tripCount={routeTrips.length}
-          onApply={applyRepeat}
+      {drawer === 'copy' && scopeIds.size > 0 && (
+        <CopyDrawer
+          key={[...scopeIds].join('|')}
+          scopeLabel={scopeLabel}
+          sourceCount={scopeIds.size}
+          defaultOffsetMin={Math.round(defaultCopyOffset(scopeIds.size, mainDetectedHeadway) / 60)}
+          detectedHeadwayMin={mainDetectedHeadway ? Math.round(mainDetectedHeadway / 60) : null}
+          getPreview={copyPreview}
+          onApply={applyCopy}
           onCancel={() => setDrawer(null)}
         />
       )}
-      {drawer === 'shift' && effectiveSelection.size > 0 && (
+      {drawer === 'runtime' && scopeIds.size > 0 && (
+        <RunTimeDrawer
+          key={[...scopeIds].join('|')}
+          scopeLabel={scopeLabel}
+          otherDaysCount={otherDayTrips.length}
+          otherDaysLabel={otherDaysLabel}
+          lengthM={runGroups[0]?.lengthM ?? 0}
+          unitSystem={unitSystem}
+          roadReady={roadReady}
+          roadFailed={roadFailed}
+          roadMin={roadMin}
+          getPreview={runTimePreview}
+          onApply={applyRunTime}
+          onCancel={() => setDrawer(null)}
+        />
+      )}
+      {drawer === 'daytype' && scopeIds.size > 0 && activeServiceId && (
+        <DayTypeDrawer
+          scopeLabel={scopeLabel}
+          currentServiceId={activeServiceId}
+          services={services}
+          getClashes={dayTypeClashes}
+          onApply={applyDayType}
+          onCancel={() => setDrawer(null)}
+        />
+      )}
+      {drawer === 'shift' && scopeIds.size > 0 && (
         <ShiftDrawer
           ctx={shiftCtx}
           getPreview={shiftPreview}
@@ -1109,54 +1403,6 @@ export function TimetableGrid() {
       </div>
 
       {/* Modals */}
-      {modal?.type === 'duplicate' && (
-        <Modal
-          open
-          onClose={() => setModal(null)}
-          title={`Duplicate ${modal.tripId}`}
-          description="Every stop time is offset by the same amount as the new start."
-          maxWidthClassName="max-w-sm"
-          footer={<>
-            <AuthButton variant="secondary" onClick={() => setModal(null)}>Cancel</AuthButton>
-            <AuthButton onClick={confirmDuplicate} disabled={!normalizeTimeInput(dupStartTime)}>Duplicate trip</AuthButton>
-          </>}
-        >
-          <label className="flex items-center gap-2 text-sm text-brown">
-            New trip starts at
-            <input
-              autoFocus
-              value={dupStartTime}
-              onChange={(e) => setDupStartTime(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') confirmDuplicate(); }}
-              className="w-[74px] px-2 py-1 border-2 border-sand rounded-md text-sm bg-cream focus:outline-none focus:border-coral font-mono tabular-nums"
-            />
-          </label>
-        </Modal>
-      )}
-
-      {modal?.type === 'estimate' && (
-        <Modal
-          open
-          onClose={() => setModal(null)}
-          dismissable={!estimating}
-          title={`Estimate times — ${modal.tripId}`}
-          description="Fills stop times from real road-network driving time between stops (Mapbox). Skipped stops are computed through, but not written to."
-          footer={<>
-            {estError && <span className="text-red-500 text-xs mr-auto">{estError}</span>}
-            <AuthButton variant="secondary" onClick={() => setModal(null)} disabled={estimating}>Cancel</AuthButton>
-            <AuthButton onClick={confirmEstimate} disabled={estimating}>{estimating ? 'Estimating…' : 'Estimate times'}</AuthButton>
-          </>}
-        >
-          <div className="flex items-center gap-2 text-sm text-brown flex-wrap">
-            <span>Dwell</span>
-            <input type="number" min={0} value={estDwell} onChange={(e) => setEstDwell(Math.max(0, Number(e.target.value)))} title="Seconds added at each stop for boarding/alighting" className="w-[54px] px-2 py-1 border-2 border-sand rounded-md text-sm bg-cream focus:outline-none focus:border-coral tabular-nums" />
-            <span>sec per stop · bus runs</span>
-            <input type="number" min={1} step={0.1} value={estSpeed} onChange={(e) => setEstSpeed(Math.max(0.1, Number(e.target.value)))} title="A bus is slower than a car — driving time is multiplied by this factor" className="w-[54px] px-2 py-1 border-2 border-sand rounded-md text-sm bg-cream focus:outline-none focus:border-coral tabular-nums" />
-            <span>× slower than a car</span>
-          </div>
-        </Modal>
-      )}
-
       {modal?.type === 'applyall' && (
         <ConfirmDialog
           title={`Apply ${modal.tripId} to all trips?`}
@@ -1189,29 +1435,6 @@ export function TimetableGrid() {
           onConfirm={confirmSwapDirections}
           onCancel={() => setModal(null)}
         />
-      )}
-
-      {modal?.type === 'generate-confirm' && (
-        <Modal
-          open
-          onClose={() => setModal(null)}
-          title="Replace the existing trips?"
-          showClose={false}
-          footer={
-            <>
-              <Button variant="ghost" onClick={() => setModal(null)}>Cancel</Button>
-              <Button variant="secondary" onClick={() => runGenerate(modal.input, false)}>Add alongside</Button>
-              <Button variant="primary" onClick={() => runGenerate(modal.input, true)}>
-                Replace {modal.existingCount} trip{modal.existingCount === 1 ? '' : 's'}
-              </Button>
-            </>
-          }
-        >
-          <div className="text-sm text-warm-gray">
-            {ctxLabel} already has <b>{modal.existingCount} trip{modal.existingCount === 1 ? '' : 's'}</b>. Replace
-            them with the freshly generated service, or add the new trips alongside what&rsquo;s already there?
-          </div>
-        </Modal>
       )}
 
       {toast && <Toast toast={toast} />}

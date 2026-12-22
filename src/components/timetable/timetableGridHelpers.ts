@@ -237,16 +237,6 @@ export function sortTripsByStart<T extends { trip_id: string }>(trips: readonly 
   return keyed.map((k) => k.t);
 }
 
-/** Repeat-last's source: the last trip (in display order) that has a start
- *  time, skipping trailing blank trips. null when none is timed. */
-export function lastTimedTrip<T extends { trip_id: string }>(trips: readonly T[], startSecOf: (tripId: string) => number | null): { trip: T; startSec: number } | null {
-  for (let i = trips.length - 1; i >= 0; i--) {
-    const s = startSecOf(trips[i].trip_id);
-    if (s != null) return { trip: trips[i], startSec: s };
-  }
-  return null;
-}
-
 /* ============================================================================
    Timepoint columns (per pane, keyed by stop_sequence)
    ========================================================================== */
@@ -535,21 +525,6 @@ export function nextCompanionShapeId(
 ): string | null {
   if (prev && prev !== leftShapeId && patternShapeIds.includes(prev)) return prev;
   return null;
-}
-
-/** Trip ids a freshly generated batch must avoid colliding with, for minting
- *  pithy names (item #9). "Add alongside" keeps every existing trip, so new
- *  names take the next-highest numbers. "Replace" first drops the scope's own
- *  trips, freeing their numbers for reuse while still dodging trips kept in
- *  other directions/services. Pure. */
-export function generateExistingIds(
-  allTripIds: readonly string[],
-  scopeTripIds: readonly string[],
-  replace: boolean,
-): Set<string> {
-  if (!replace) return new Set(allTripIds);
-  const doomed = new Set(scopeTripIds);
-  return new Set(allTripIds.filter((id) => !doomed.has(id)));
 }
 
 /* ============================================================================

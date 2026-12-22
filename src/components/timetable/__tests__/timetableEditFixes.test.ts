@@ -11,11 +11,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   cascadePrevTime, cellCommitDecision, cellEditUpdate, checkFrequencyDrawer, computeRowErrors,
-  frequencyTimeLabel, lastTimedTrip, needsDefaultCalendar, planCascade, resolveActiveServiceId,
+  frequencyTimeLabel, needsDefaultCalendar, planCascade, resolveActiveServiceId,
   rowTimeValue, sortTripsByStart, timepointSeqs, tripStartSec,
 } from '../timetableGridHelpers';
-import { copyTripsToService, repeatTrip, withContinuousOverride } from '../timetableBulkOps';
-import { FrequencyDrawer, RepeatDrawer } from '../TimetableDrawers';
+import { copyTripsToService, withContinuousOverride } from '../timetableBulkOps';
+import { FrequencyDrawer } from '../TimetableDrawers';
 import { allServiceIds } from '../../../services/serviceIds';
 import { formatTimeShort, gtfsTimeToSeconds } from '../../../utils/time';
 import { useStore } from '../../../store';
@@ -148,30 +148,6 @@ describe('trip ordering (C2-07)', () => {
     const hook = read('useTimetableData.ts');
     expect(hook).not.toMatch(/arrival_time\.localeCompare/);
     expect(hook).toMatch(/sortTripsByStart\(/);
-  });
-});
-
-describe('Repeat last trip (C2-26)', () => {
-  it('skips a trailing blank trip and copies the last timed one', () => {
-    const starts: Record<string, number | null> = { A: 3600, B: 7200, blank: null };
-    const got = lastTimedTrip([{ trip_id: 'A' }, { trip_id: 'B' }, { trip_id: 'blank' }], (id) => starts[id]);
-    expect(got).toEqual({ trip: { trip_id: 'B' }, startSec: 7200 });
-    expect(lastTimedTrip([{ trip_id: 'blank' }], () => null)).toBeNull();
-  });
-
-  it('previews an overnight start correctly (25:30 + 30 min → 02:00 +1d)', () => {
-    const html = renderToStaticMarkup(createElement(RepeatDrawer, {
-      lastSec: gtfsTimeToSeconds('25:30:00'), tripCount: 3, onApply: () => {}, onCancel: () => {},
-    }));
-    expect(html).toContain('02:00 +1d');
-    expect(html).toContain('after the 01:30 +1d trip');
-  });
-
-  it('is disabled when no trip is timed', () => {
-    const html = renderToStaticMarkup(createElement(RepeatDrawer, {
-      lastSec: null, tripCount: 2, onApply: () => {}, onCancel: () => {},
-    }));
-    expect(html).toMatch(/<button[^>]*disabled[^>]*>Add 4 trips<\/button>/);
   });
 });
 
@@ -335,13 +311,6 @@ describe('bulk timetable ops (C2-10, C2-19)', () => {
     undo();
     expect(s().trips).toHaveLength(made);
     expect(s().frequencies).toHaveLength(1);
-  });
-
-  it('repeat copies a frequency template with shifted windows', () => {
-    const ids = repeatTrip('R-1', 30, 2, 'R', new Set(s().trips.map((t) => t.trip_id)));
-    expect(ids).toHaveLength(2);
-    const starts = ids.map((id) => s().frequencies.find((f) => f.trip_id === id)?.start_time);
-    expect(starts).toEqual(['06:30:00', '07:00:00']);
   });
 
   it('continuous override is one linear pass touching each trip once', () => {

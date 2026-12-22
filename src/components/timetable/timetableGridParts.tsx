@@ -209,6 +209,8 @@ interface TripCellProps {
   selected: boolean;
   /** Checkbox click; `shiftKey` extends from the pane's last-clicked row. */
   onToggleSelect: (shiftKey: boolean) => void;
+  /** A stop time on this trip was typed by hand (Trip._hand_edited). */
+  handEdited?: boolean;
 }
 
 /** Trip-row / header select checkbox. Controlled; the click (not change) event
@@ -237,7 +239,7 @@ export function SelectCheckbox({
   );
 }
 
-export function TripCell({ tripId, isDuplicate, width, headway, irregular, onRename, selected, onToggleSelect }: TripCellProps) {
+export function TripCell({ tripId, isDuplicate, width, headway, irregular, onRename, selected, onToggleSelect, handEdited }: TripCellProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(tripId);
   return (
@@ -275,6 +277,15 @@ export function TripCell({ tripId, isDuplicate, width, headway, irregular, onRen
             {tripId}
           </span>
         )}
+        {handEdited && (
+          <span
+            className="text-[10px] text-amber-700"
+            title="Hand-edited: a time on this trip was typed in. Bulk tools count it and keep it unless you choose to overwrite."
+            aria-label="Hand-edited"
+          >
+            ✎
+          </span>
+        )}
         {headway != null && (
           <span
             title={irregular ? "Irregular headway — differs from this pattern's usual interval" : 'Interval since the previous trip'}
@@ -298,8 +309,8 @@ type ActionKind = 'interpolate' | 'estimate' | 'duplicate' | 'applyall' | 'editf
 
 const ROW_ACTIONS: [action: ActionKind, label: string][] = [
   ['interpolate', 'Interpolate stop times — fill blanks from set times'],
-  ['estimate', 'Estimate times from road network…'],
-  ['duplicate', 'Duplicate trip…'],
+  ['estimate', 'Run time for this trip…'],
+  ['duplicate', 'Copy this trip…'],
   ['applyall', "Apply this trip's pattern to all trips…"],
   ['editfreq', 'Edit frequency windows…'],
   ['convert', 'Convert frequency to individual trips…'],
@@ -382,7 +393,7 @@ export function ActionCell({ mode, open, stickyLeft, canApplyAll, canEstimate, c
       data-rowmenu-trigger
       aria-haspopup="menu"
       aria-expanded={open}
-      title="Trip actions — interpolate, estimate, duplicate, apply to all, delete"
+      title="Trip actions — interpolate, run time, copy, apply to all, delete"
       onClick={() => btnRef.current && onMenu(btnRef.current.getBoundingClientRect())}
       className={`w-[22px] h-[22px] flex items-center justify-center rounded-md border hover:bg-coral-light hover:text-[#d4603a] hover:border-coral ${
         open ? 'bg-coral-light text-[#d4603a] border-coral' : 'bg-white text-warm-gray border-sand'
@@ -421,8 +432,8 @@ interface MenuItem { id: ActionKind; chip: string; label: string; sub?: string; 
 
 const ROW_MENU_ITEMS: MenuItem[] = [
   { id: 'interpolate', chip: 'bg-teal-light text-teal', label: 'Interpolate stop times', sub: 'Fill blanks from distance between set times' },
-  { id: 'estimate', chip: 'bg-gold-light text-[#b8860b]', label: 'Estimate times…', sub: 'From road-network driving time' },
-  { id: 'duplicate', chip: 'bg-coral-light text-coral', label: 'Duplicate trip…', sub: 'Same pattern, offset start time' },
+  { id: 'estimate', chip: 'bg-gold-light text-[#b8860b]', label: 'Run time…', sub: 'Road network, minutes or speed — this trip' },
+  { id: 'duplicate', chip: 'bg-coral-light text-coral', label: 'Copy…', sub: 'Count and interval — this trip' },
   { id: 'applyall', chip: 'bg-purple-light text-purple', label: 'Apply to all trips…', sub: 'Push this pattern; others keep their starts' },
   { id: 'editfreq', chip: 'bg-teal-light text-teal', label: 'Edit frequency…', sub: 'Change the headway windows' },
   { id: 'convert', chip: 'bg-purple-light text-purple', label: 'Convert to trips…', sub: 'Materialize the headways into individual trips' },

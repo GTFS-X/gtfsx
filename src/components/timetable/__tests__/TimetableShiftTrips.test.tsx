@@ -56,9 +56,13 @@ const starts = () => ['t1', 't2', 't3', 't4'].map((id) =>
 describe('TimetableGrid Shift trips…', () => {
   beforeEach(seed);
 
-  it('is disabled until a trip is ticked', () => {
+  it('with nothing ticked it names and shifts every trip in view (F11)', async () => {
+    const user = userEvent.setup();
     render(<TimetableGrid />);
-    expect(screen.getByRole('button', { name: /Shift trips/ })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Shift all 4 trips…' }));
+    await user.click(screen.getByRole('button', { name: 'Shift 4 trips +10 min' }));
+    expect(starts()).toEqual(['06:10:00', '06:40:00', '07:10:00', '07:40:00']);
+    expect(historyDepths().undo).toBe(1);
   });
 
   it('shift-click range selects, shifts +10 as one step, and the toast Undo restores it', async () => {

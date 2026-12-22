@@ -13,7 +13,7 @@
 // a trip (Repeat last trip) then copies the skew forward verbatim.
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useStore } from '../../store';
-import { applyPatternRunTime } from '../runtimes';
+import { planRunTime, withRunTimeRows } from '../schedule/runTimeTool';
 import { backfillMissingRouteStops } from '../routeStopMigration';
 import { gtfsTimeToSeconds } from '../../utils/time';
 import type { RouteStop, Stop, StopTime, Trip } from '../../types/gtfs';
@@ -105,7 +105,23 @@ function isMonotonic(tripId: string): boolean {
   return secs.every((s, i) => i === 0 || s >= secs[i - 1]);
 }
 
-const retime = () => applyPatternRunTime({ routeId: ROUTE, directionId: 0, shapeId: SHAPE }, 30 * 60);
+/** A pattern re-time through the run-time tool (total minutes, every trip on
+ *  the shape), committed the way the timetable commits it. */
+const retime = () => {
+  const s = useStore.getState();
+  const seqs = s.routeStops.filter((rs) => rs.route_id === ROUTE && rs.shape_id === SHAPE)
+    .map((rs) => rs.stop_sequence).sort((a, b) => a - b);
+  const plan = planRunTime({
+    trips: s.trips.filter((t) => t.route_id === ROUTE && t.shape_id === SHAPE)
+      .map((t) => ({ tripId: t.trip_id, handEdited: false, rows: s.stopTimes.filter((st) => st.trip_id === t.trip_id) })),
+    patternSeqs: seqs,
+    profile: seqs.map((_, i) => i),
+    method: 'total',
+    targetSecs: 30 * 60,
+    overwriteHandEdited: false,
+  });
+  s.setStopTimes(withRunTimeRows(s.stopTimes, plan));
+};
 
 describe('the defect: route_stops that do not cover every stop_time', () => {
   beforeEach(() => seedFeed(false));
@@ -115,7 +131,7 @@ describe('the defect: route_stops that do not cover every stop_time', () => {
     expect(hiddenSeqs('long-1')).toEqual([11, 12, 13, 14, 15, 16]);
   });
 
-  it('a pattern re-time no longer corrupts the stored trip (S2-05: it re-times the trip\'s OWN last row)', () => {
+  it('a pattern re-time no longer corrupts the stored trip (it scales the trip\'s OWN rows)', () => {
     expect(isMonotonic('long-1')).toBe(true); // healthy to begin with
     retime();
 

@@ -163,6 +163,10 @@ export interface UISlice {
    *  to convert here, and the dialog clears it on confirm/cancel. null = no
    *  request pending. */
   frequencyConvertTripIds: string[] | null;
+  /** One-shot request to open a timetable tool (Route › Trips opens the
+   *  schedule builder). The timetable consumes and clears it. */
+  timetableToolRequest: 'build' | null;
+  requestTimetableTool: (tool: 'build' | null) => void;
   requestFrequencyConversion: (tripIds: string[]) => void;
   clearFrequencyConversionRequest: () => void;
   /** Active publish/hosting-intent upgrade toast (nudge "a"). Set when a
@@ -295,6 +299,8 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   requestImportDialog: (source) => set((state) => { state.importDialogSource = source; }),
   clearImportDialogRequest: () => set((state) => { state.importDialogSource = null; }),
   frequencyConvertTripIds: null,
+  timetableToolRequest: null,
+  requestTimetableTool: (tool) => set((state) => { state.timetableToolRequest = tool; }),
   requestFrequencyConversion: (tripIds) => set((state) => { state.frequencyConvertTripIds = tripIds; }),
   clearFrequencyConversionRequest: () => set((state) => { state.frequencyConvertTripIds = null; }),
   proNudgeToast: null,

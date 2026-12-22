@@ -1,9 +1,10 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { formatTimeShort, gtfsTimeToSeconds } from '../../utils/time';
+import { formatTimeShort, gtfsTimeToSeconds, secondsToGtfsTime as secondsToTime } from '../../utils/time';
 import type { OrderedStop } from './useTimetableData';
 import type { Trip, StopTime } from '../../types/gtfs';
 import { expandFrequencyTrip, type FrequencyWindow, type VirtualTrip } from '../../services/frequencyExpansion';
-import { ActionCell, ColResizer, ColumnMenu, HeadwayToggle, RowMenu, SelectCheckbox, TimeCell, TripCell } from './timetableGridParts';
+import { ActionCell, ColResizer, ColumnMenu, RowMenu, SelectCheckbox, TimeCell, TripCell } from './timetableGridParts';
+import type { Turnaround } from '../../services/schedule/tripTools';
 import {
   computeRowErrors, rowTimeValue, actColWidth, defaultColWidth,
   COL_MIN, COL_MAX, TRIP_COL_MIN, TRIP_COL_DEFAULT, tripSelectionRange,
@@ -46,7 +47,16 @@ interface PaneProps {
   /** Set `ids` to `selected` — a single row, a shift-click range, or the
    *  header's select-all-in-this-pane. */
   onSelectTrips: (ids: string[], selected: boolean) => void;
+  /** The trip each bus turns into (F14), keyed by trip_id. Absent = no column. */
+  turnarounds?: Map<string, Turnaround | null>;
+  /** Minimum layover; shorter turnarounds are flagged. */
+  minLayoverSecs?: number;
+  /** trip_ids flagged as hand-edited (Trip._hand_edited). */
+  handEdited?: ReadonlySet<string>;
 }
+
+const STATS_W = 82;
+const NEXT_W = 112;
 
 /** One timetable pane — the spreadsheet grid: sticky Trip column, sticky actions
  *  column, optional pinned first-timepoint column, content-based drag-resizable
@@ -58,7 +68,9 @@ export function TimetableGridPane(props: PaneProps) {
     frequenciesByTrip, arrDepStops, rowActions, showHeadways, showColumnMenu, showContinuous, scrollRef,
     onCell, onSkip, onRestore, onRename, onRowAction, onAddTrip, onToggleRowActions, onToggleHeadways,
     onTimepoint, onArrDep, onContinuous, selectedTripIds, onSelectTrips,
+    turnarounds, minLayoverSecs = 0, handEdited,
   } = props;
+  void showHeadways; void onToggleHeadways; // superseded by the fixed Run/Gap column (F13)
 
   const arrDepSet = useMemo(() => new Set(arrDepStops), [arrDepStops]);
   const [menu, setMenu] = useState<{ tripId: string; rect: DOMRect } | null>(null);
@@ -92,8 +104,10 @@ export function TimetableGridPane(props: PaneProps) {
 
   const actW = actColWidth(rowActions);
   const pinFirst = orderedStops.length > 0 && timepointSeqs.has(orderedStops[0].seq);
-  const pinLeft = tripW + actW;
-  const totalW = tripW + actW + orderedStops.reduce((sum, c) => sum + widthOf(c), 0);
+  const statsLeft = tripW + actW;
+  const pinLeft = tripW + actW + STATS_W;
+  const showNext = !!turnarounds;
+  const totalW = tripW + actW + STATS_W + (showNext ? NEXT_W : 0) + orderedStops.reduce((sum, c) => sum + widthOf(c), 0);
 
   // Headway hints: interval since previous trip; flag intervals ≠ the modal one.
   const starts = useMemo(() => routeTrips.map((tr) => {
@@ -105,6 +119,23 @@ export function TimetableGridPane(props: PaneProps) {
     return null;
   }), [routeTrips, orderedStops, findStopTime]);
   const deltas = starts.map((v, i) => (i > 0 && v != null && starts[i - 1] != null ? v - (starts[i - 1] as number) : null));
+  // Run time per trip (first → last timed stop, minutes) and the pane's median,
+  // so an odd run (the 18-minute trip among 30s) stands out without arithmetic.
+  const runs = useMemo(() => routeTrips.map((tr, i) => {
+    const s0 = starts[i];
+    if (s0 == null) return null;
+    for (let k = orderedStops.length - 1; k >= 0; k--) {
+      const st = findStopTime(tr.trip_id, orderedStops[k].seq);
+      const t = st?.arrival_time || st?.departure_time;
+      if (t) { const r = Math.round(gtfsTimeToSeconds(t) / 60) - s0; return r > 0 ? r : null; }
+    }
+    return null;
+  }), [routeTrips, starts, orderedStops, findStopTime]);
+  const runMedian = useMemo(() => {
+    const xs = runs.filter((r): r is number => r != null).sort((a, b) => a - b);
+    return xs.length ? xs[Math.floor(xs.length / 2)] : null;
+  }, [runs]);
+  const runByTripId = new Map(routeTrips.map((t, i) => [t.trip_id, runs[i]]));
   const hwCommon = useMemo(() => {
     const freq: Record<number, number> = {};
     deltas.forEach((d) => { if (d != null) freq[d] = (freq[d] || 0) + 1; });
@@ -174,7 +205,9 @@ export function TimetableGridPane(props: PaneProps) {
         <colgroup>
           <col style={{ width: tripW }} />
           <col style={{ width: actW }} />
+          <col style={{ width: STATS_W }} />
           {orderedStops.map((c) => <col key={c.uid} style={{ width: widthOf(c) }} />)}
+          {showNext && <col style={{ width: NEXT_W }} />}
         </colgroup>
         <thead>
           <tr>
@@ -187,7 +220,6 @@ export function TimetableGridPane(props: PaneProps) {
                   onToggle={() => { onSelectTrips(displayedTripIds, !allSelected); selectAnchor.current = null; }}
                 />
                 Trip
-                <HeadwayToggle on={showHeadways} onToggle={onToggleHeadways} />
               </span>
               <ColResizer onResize={resizeTrip} />
             </th>
@@ -213,6 +245,13 @@ export function TimetableGridPane(props: PaneProps) {
                   </button>
                 ) : null}
               </div>
+            </th>
+            <th
+              className="sticky top-0 z-[5] bg-white border-b-2 border-sand border-r-2 border-r-sand px-1.5 py-2 text-left font-heading font-bold text-[10.5px] text-warm-gray whitespace-nowrap"
+              style={{ left: statsLeft }}
+              title="Run: first to last stop, minutes. Gap: minutes since the previous trip. Amber = differs from this pattern's usual value."
+            >
+              Run · Gap
             </th>
             {orderedStops.map((c, si) => {
               const isTp = timepointSeqs.has(c.seq);
@@ -249,6 +288,14 @@ export function TimetableGridPane(props: PaneProps) {
                 </th>
               );
             })}
+            {showNext && (
+              <th
+                className="sticky top-0 right-0 z-[5] bg-[#F4F1EC] border-b-2 border-sand border-l-2 border-l-sand px-2 py-2 text-left font-heading font-bold text-[10.5px] text-warm-gray whitespace-nowrap"
+                title="The trip this bus turns into: the next trip on its block, else the next opposite-direction departure from the terminal. The minutes are the layover; red = negative, amber = under the minimum layover."
+              >
+                Next trip · layover
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
@@ -266,6 +313,7 @@ export function TimetableGridPane(props: PaneProps) {
                   <td className="sticky z-[2] bg-[#FBF6EF] border-r-2 border-r-sand border-b border-[#F5F0EB] p-0 text-center" style={{ left: tripW }}>
                     <span className="text-warm-gray/30 text-[11px]" aria-hidden="true">·</span>
                   </td>
+                  <td className="sticky z-[2] bg-[#FBF6EF] border-r-2 border-r-sand border-b border-[#F5F0EB]" style={{ left: statsLeft }} />
                   {orderedStops.map((col, si) => {
                     const vst = bySeq.get(col.seq);
                     const arrDep = arrDepSet.has(col.stop.stop_id);
@@ -285,6 +333,7 @@ export function TimetableGridPane(props: PaneProps) {
                       </td>
                     );
                   })}
+                  {showNext && <td className="sticky right-0 z-[2] bg-[#F4F1EC] border-l-2 border-l-sand border-b border-[#F5F0EB]" />}
                 </tr>
               );
             }
@@ -298,8 +347,9 @@ export function TimetableGridPane(props: PaneProps) {
                   tripId={trip.trip_id}
                   isDuplicate={dupIds.has(trip.trip_id)}
                   width={tripW}
-                  headway={showHeadways && delta != null ? `${delta > 0 ? '+' : ''}${delta}m` : null}
-                  irregular={hwCommon != null && delta != null && delta !== hwCommon}
+                  headway={null}
+                  irregular={false}
+                  handEdited={!!handEdited?.has(trip.trip_id)}
                   onRename={(id) => onRename(trip.trip_id, id)}
                   selected={selectedTripIds.has(trip.trip_id)}
                   onToggleSelect={(shiftKey) => toggleRow(trip.trip_id, shiftKey)}
@@ -314,6 +364,22 @@ export function TimetableGridPane(props: PaneProps) {
                   onMenu={(rect) => setMenu(menu?.tripId === trip.trip_id ? null : { tripId: trip.trip_id, rect })}
                   onAct={(a) => onRowAction(a, trip.trip_id)}
                 />
+                {(() => {
+                  const run = runByTripId.get(trip.trip_id) ?? null;
+                  const oddRun = run != null && runMedian != null && Math.abs(run - runMedian) >= Math.max(2, runMedian * 0.15);
+                  const oddGap = hwCommon != null && delta != null && delta !== hwCommon;
+                  return (
+                    <td
+                      className={`sticky z-[2] ${selectedTripIds.has(trip.trip_id) ? 'bg-coral-light' : 'bg-white'} border-r-2 border-r-sand border-b border-[#F5F0EB] px-1.5 font-mono text-[11.5px] tabular-nums whitespace-nowrap`}
+                      style={{ left: statsLeft }}
+                      title={`Run ${run ?? '—'} min${runMedian != null ? ` (usual ${runMedian})` : ''} · ${delta != null ? `${delta} min after the previous trip${hwCommon != null ? ` (usual ${hwCommon})` : ''}` : 'first trip'}`}
+                    >
+                      <span className={oddRun ? 'text-amber-700 bg-gold-light px-0.5 rounded' : 'text-dark-brown'}>{run != null ? `${run}′` : '—'}</span>
+                      <span className="text-warm-gray/60"> · </span>
+                      <span className={oddGap ? 'text-amber-700 bg-gold-light px-0.5 rounded' : 'text-warm-gray'}>{delta != null ? `+${delta}′` : '—'}</span>
+                    </td>
+                  );
+                })()}
                 {orderedStops.map((col, si) => {
                   const st = findStopTime(trip.trip_id, col.seq);
                   const arrDep = arrDepSet.has(col.stop.stop_id);
@@ -348,6 +414,19 @@ export function TimetableGridPane(props: PaneProps) {
                     />
                   );
                 })}
+                {showNext && (() => {
+                  const t = turnarounds?.get(trip.trip_id) ?? null;
+                  const tone = !t ? 'text-warm-gray/50' : t.flag === 'negative' ? 'text-red-600 font-semibold' : t.flag === 'short' ? 'text-amber-700 font-semibold' : 'text-warm-gray';
+                  const lay = t ? Math.round(t.layoverSecs / 60) : null;
+                  return (
+                    <td
+                      className={`sticky right-0 z-[2] bg-[#F4F1EC] border-l-2 border-l-sand border-b border-[#F5F0EB] px-2 font-mono text-[12px] tabular-nums whitespace-nowrap ${tone}`}
+                      title={t ? `Turns into ${t.nextTripId} at ${formatTimeShort(secondsToTime(t.nextStartSec))}${t.via === 'block' ? ' (same block)' : ' (next departure back from the terminal)'}; layover ${lay} min${t.flag !== 'ok' ? ` — under the ${Math.round(minLayoverSecs / 60)}-min minimum` : ''}` : 'No later trip back from the terminal'}
+                    >
+                      {t ? <>{formatTimeShort(secondsToTime(t.nextStartSec))} · {lay}′{t.flag !== 'ok' ? ' ⚠' : ''}</> : '—'}
+                    </td>
+                  );
+                })()}
               </tr>
             );
           })}
@@ -362,7 +441,7 @@ export function TimetableGridPane(props: PaneProps) {
                 + Add trip
               </button>
             </th>
-            <td colSpan={orderedStops.length} className="bg-white" />
+            <td colSpan={orderedStops.length + 1 + (showNext ? 1 : 0)} className="bg-white" />
           </tr>
         </tbody>
       </table>
