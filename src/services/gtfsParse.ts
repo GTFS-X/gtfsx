@@ -11,7 +11,7 @@ import type {
   FareProduct, FareLegRule, FareTransferRule, Translation,
 } from '../types/gtfs';
 import type { FlexZone, BookingRule } from '../store/flexSlice';
-import { backfillMissingRouteStops } from './routeStopMigration';
+import { alignStopTimesToPatterns, backfillMissingRouteStops } from './routeStopMigration';
 import { parseTranslationRows } from './translations';
 import { fillShapeDistances } from './shapeDistance';
 import {
@@ -783,11 +783,16 @@ export async function importGtfsZip(file: File, onProgress?: ImportProgress): Pr
     }
   }
 
-  // Cover EVERY trip's stop_times, not just the canonical trip's. A direction
-  // whose first trip is a short-turn would otherwise leave the longer trips'
-  // extra rows with no route_stop — hence no timetable column, no way to see or
-  // edit those times, and a pattern re-time that silently desynchronizes them.
-  const coveredRouteStops = backfillMissingRouteStops(routeStops, trips, stopTimes);
+  // GTFS numbers each trip's stops on its own, but the editor uses
+  // stop_sequence as the column id shared by every trip on a pattern. Line each
+  // trip's rows up under their own stop's column (a short-turn numbered from 0
+  // otherwise sits under the long trip's first columns), adding a column, in
+  // place, for a stop the canonical trip doesn't serve.
+  const aligned = alignStopTimesToPatterns(routeStops, trips, stopTimes);
+  // Then cover anything alignment can't place (a shapeless trip beside shaped
+  // patterns): every stored row needs a column, or it can't be seen or edited
+  // and a pattern re-time silently desynchronizes it.
+  const coveredRouteStops = backfillMissingRouteStops(aligned.routeStops, trips, aligned.stopTimes);
 
   // directions.txt (non-standard but widely supported)
   const directionsText = await readFile('directions.txt');
@@ -1290,7 +1295,7 @@ export async function importGtfsZip(file: File, onProgress?: ImportProgress): Pr
   return {
     agencies, calendars, calendarDates,
     routes: routesWithoutFlex, shapes, stops,
-    trips: tripsWithoutFlex, stopTimes, feedInfo,
+    trips: tripsWithoutFlex, stopTimes: aligned.stopTimes, feedInfo,
     routeStops: coveredRouteStops, fareAttributes, fareRules: fareRulesWithoutFlex, transfers,
     frequencies, levels, pathways,
     fareAreas, stopAreas, fareNetworks, routeNetworks,

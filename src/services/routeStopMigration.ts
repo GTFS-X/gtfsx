@@ -262,16 +262,233 @@ export function repairRouteStops(
   stopTimes: StopTime[],
 ): RouteStopRepair {
   // Shape ids first (dedupe groups by shape), then split shared sequences
-  // (backfill must see each stop at its own sequence), then cover orphans.
+  // (alignment needs one stop per column), then put every trip's rows under
+  // their own stop's column, then cover whatever still has no column.
   const deduped = dedupeRouteStopSequences(
     backfillRouteStopShapeIds(routeStops, trips),
     trips,
     stopTimes,
   );
-  const repaired = backfillMissingRouteStops(deduped.routeStops, trips, deduped.stopTimes);
+  const aligned = alignStopTimesToPatterns(deduped.routeStops, trips, deduped.stopTimes);
+  const repaired = backfillMissingRouteStops(aligned.routeStops, trips, aligned.stopTimes);
   return {
     routeStops: repaired,
-    stopTimes: deduped.stopTimes,
-    repaired: repaired !== routeStops || deduped.stopTimes !== stopTimes,
+    stopTimes: aligned.stopTimes,
+    repaired: repaired !== routeStops || aligned.stopTimes !== stopTimes,
   };
+}
+
+/**
+ * Match a trip's stop ids, in order, to a pattern's columns. Returns, per row,
+ * the column index it sits under, or -1 for a stop the pattern lacks.
+ *
+ * Most matches first (a longest common subsequence); among those, the
+ * tightest: the fewest columns skipped BETWEEN matches (skipping columns
+ * before the first match or after the last is free: a short-turn). So a trip
+ * that starts at a loop's second visit to the hub lines up with that visit,
+ * not with the first one followed by a jump.
+ */
+export function alignTripToColumns(rowStops: readonly string[], colStops: readonly string[]): number[] {
+  const n = rowStops.length;
+  const m = colStops.length;
+  const W = m + 1; // one match outweighs any number of skipped columns
+  const idx = (i: number, j: number) => i * (m + 1) + j;
+  // g: best score from (i, j) once a match has been made (a skipped column
+  //    costs 1); h: before the first match (skipping columns is free).
+  const g = new Float64Array((n + 1) * (m + 1));
+  const h = new Float64Array((n + 1) * (m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      const hit = rowStops[i] === colStops[j] ? W + g[idx(i + 1, j + 1)] : -Infinity;
+      g[idx(i, j)] = Math.max(hit, g[idx(i + 1, j)], g[idx(i, j + 1)] - 1);
+      h[idx(i, j)] = Math.max(hit, h[idx(i + 1, j)], h[idx(i, j + 1)]);
+    }
+  }
+  const out = new Array<number>(n).fill(-1);
+  let inside = false;
+  for (let i = 0, j = 0; i < n && j < m;) {
+    const T = inside ? g : h;
+    const here = T[idx(i, j)];
+    if (rowStops[i] === colStops[j] && here === W + g[idx(i + 1, j + 1)]) {
+      out[i] = j; i++; j++; inside = true;
+    } else if (here === T[idx(i + 1, j)]) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return out;
+}
+
+/**
+ * Put every trip's stop_times under its own stop's column.
+ *
+ * The editor treats stop_sequence as a COLUMN id shared by every trip on a
+ * pattern: the timetable finds a cell by (trip_id, stop_sequence), and
+ * removeRouteStop / reorderRouteStops / addRouteStop / the schedule tools all
+ * address rows by it. GTFS only promises stop_sequence increases WITHIN a trip,
+ * so feeds commonly number each trip from 0 or 1. A short-turn that starts
+ * mid-route (Streamline Purpleline: the long trip is 0..23 from Fallon &
+ * Cottonwood, the short one 0..15 from Main & College) then sits under the
+ * wrong columns: its first stop's times show under Fallon & Cottonwood, a
+ * stop removed from the pattern deletes the wrong row on it, and its rows past
+ * the canonical trip's range have no column at all. backfillMissingRouteStops
+ * then appended those rows as a second copy of stops already in the list, which
+ * is how a pattern came to list "Main & Rouse … Ellis & Highland" twice, and
+ * why an export re-imported that way even after the list was fixed by hand.
+ *
+ * Fix it by matching stop IDENTITY in order: for a pattern with any misplaced
+ * row, each trip's stop list is aligned to the pattern (longest common
+ * subsequence, so loops and skipped stops line up), its rows take the matched
+ * columns' sequences, and a stop the pattern lacks gets a new column between
+ * its neighbours (not appended at the end). A pattern whose trips all line up
+ * already is left exactly as it is, including its own numbering; a pattern
+ * that needed a new column is renumbered 0..n-1. Times and the set of stops
+ * each trip serves never change, only which column a row sits under.
+ *
+ * Pattern membership is the editor's rule (tripMatchesPattern / sameRouteStopPattern):
+ * per shape when the route stops are shape-tagged, else per direction. A trip
+ * with no matching pattern is left alone (backfillMissingRouteStops' job).
+ *
+ * Returns both inputs by reference when nothing moved.
+ */
+export function alignStopTimesToPatterns(
+  routeStops: RouteStop[],
+  trips: Trip[],
+  stopTimes: StopTime[],
+): { routeStops: RouteStop[]; stopTimes: StopTime[] } {
+  if (routeStops.length === 0 || trips.length === 0 || stopTimes.length === 0) return { routeStops, stopTimes };
+
+  const shapeKey = (routeId: string, shapeId: string) => `${routeId}|s|${shapeId}`;
+  const dirKey = (routeId: string, dir: number) => `${routeId}|d|${dir}`;
+  const patterns = new Map<string, RouteStop[]>();
+  for (const rs of routeStops) {
+    const k = rs.shape_id ? shapeKey(rs.route_id, rs.shape_id) : dirKey(rs.route_id, rs.direction_id);
+    const arr = patterns.get(k);
+    if (arr) arr.push(rs); else patterns.set(k, [rs]);
+  }
+
+  const tripsByPattern = new Map<string, Trip[]>();
+  for (const t of trips) {
+    const k = t.shape_id && patterns.has(shapeKey(t.route_id, t.shape_id))
+      ? shapeKey(t.route_id, t.shape_id)
+      : !t.shape_id && patterns.has(dirKey(t.route_id, t.direction_id)) ? dirKey(t.route_id, t.direction_id)
+      : null;
+    if (!k) continue;
+    const arr = tripsByPattern.get(k);
+    if (arr) arr.push(t); else tripsByPattern.set(k, [t]);
+  }
+  if (tripsByPattern.size === 0) return { routeStops, stopTimes };
+
+  const rowsByTrip = new Map<string, StopTime[]>();
+  for (const st of stopTimes) {
+    const arr = rowsByTrip.get(st.trip_id);
+    if (arr) arr.push(st); else rowsByTrip.set(st.trip_id, [st]);
+  }
+
+  // Per changed pattern: the route stops to replace it with, and each moved
+  // row's new sequence.
+  const patternOut = new Map<string, RouteStop[]>();
+  const newSeq = new Map<StopTime, number>();
+
+  for (const [k, pTrips] of tripsByPattern) {
+    const pattern = [...patterns.get(k)!].sort((a, b) => a.stop_sequence - b.stop_sequence);
+    const atSeq = new Map(pattern.map((rs) => [rs.stop_sequence, rs]));
+    const tripRows = pTrips
+      .map((t) => ({ rows: [...(rowsByTrip.get(t.trip_id) ?? [])].sort((a, b) => a.stop_sequence - b.stop_sequence) }))
+      .filter((x) => x.rows.length > 0);
+    const fits = (rows: StopTime[]) => rows.every((st) => atSeq.get(st.stop_sequence)?.stop_id === st.stop_id);
+    if (tripRows.every(({ rows }) => fits(rows))) continue;
+
+    // Columns as mutable items; each row is pinned to one. A row already under
+    // its own stop's column keeps it, so aligned trips are never re-matched.
+    type Col = { stop_id: string; rs: RouteStop | null };
+    const cols: Col[] = pattern.map((rs) => ({ stop_id: rs.stop_id, rs }));
+    const colOf = new Map<RouteStop, Col>(cols.map((c) => [c.rs!, c]));
+    const rowCol = new Map<StopTime, Col>();
+    let inserted = false;
+    // Many trips share one stop list; reuse a finished alignment until a new
+    // column is inserted (which could change the best match).
+    const memo = new Map<string, Col[]>();
+
+    for (const { rows } of tripRows) {
+      if (fits(rows)) {
+        for (const st of rows) rowCol.set(st, colOf.get(atSeq.get(st.stop_sequence)!)!);
+        continue;
+      }
+      const sig = rows.map((st) => st.stop_id).join('\u0000');
+      const known = memo.get(sig);
+      if (known) {
+        rows.forEach((st, i) => rowCol.set(st, known[i]));
+        continue;
+      }
+      const match = alignTripToColumns(rows.map((st) => st.stop_id), cols.map((c) => c.stop_id))
+        .map((j) => (j === -1 ? null : cols[j]));
+      // Unmatched rows get a new column right after the previous row's column
+      // (or right before the first matched one, for a leading run).
+      const firstMatched = match.find((c) => c !== null) ?? null;
+      const assigned: Col[] = [];
+      let prev: Col | null = null;
+      let grew = false;
+      for (let i = 0; i < rows.length; i++) {
+        let col = match[i];
+        if (!col) {
+          col = { stop_id: rows[i].stop_id, rs: null };
+          const at = prev ? cols.indexOf(prev) + 1 : firstMatched ? cols.indexOf(firstMatched) : cols.length;
+          cols.splice(at, 0, col);
+          grew = true;
+        }
+        rowCol.set(rows[i], col);
+        assigned.push(col);
+        prev = col;
+      }
+      if (grew) { inserted = true; memo.clear(); }
+      memo.set(sig, assigned);
+    }
+
+    const seqOf = new Map<Col, number>();
+    if (inserted) cols.forEach((c, i) => seqOf.set(c, i));
+    else for (const c of cols) seqOf.set(c, c.rs!.stop_sequence);
+    // When only rows moved, the pattern stays as it was (same objects).
+    if (inserted) patternOut.set(k, cols.map((c) => {
+      const seq = seqOf.get(c)!;
+      if (c.rs) return c.rs.stop_sequence === seq ? c.rs : { ...c.rs, stop_sequence: seq };
+      const like = pattern[0];
+      return {
+        route_id: like.route_id,
+        stop_id: c.stop_id,
+        direction_id: like.direction_id,
+        stop_sequence: seq,
+        _snapped: true,
+        shape_id: like.shape_id,
+      };
+    }));
+    for (const [st, c] of rowCol) {
+      const seq = seqOf.get(c)!;
+      if (st.stop_sequence !== seq) newSeq.set(st, seq);
+    }
+  }
+
+  if (patternOut.size === 0 && newSeq.size === 0) return { routeStops, stopTimes };
+  let outRouteStops = routeStops;
+  if (patternOut.size > 0) {
+    // A grown pattern is emitted whole where its first route stop was.
+    outRouteStops = [];
+    const emitted = new Set<string>();
+    for (const rs of routeStops) {
+      const k = rs.shape_id ? shapeKey(rs.route_id, rs.shape_id) : dirKey(rs.route_id, rs.direction_id);
+      const replaced = patternOut.get(k);
+      if (!replaced) { outRouteStops.push(rs); continue; }
+      if (emitted.has(k)) continue;
+      emitted.add(k);
+      outRouteStops.push(...replaced);
+    }
+  }
+  const outStopTimes = newSeq.size === 0
+    ? stopTimes
+    : stopTimes.map((st) => {
+      const seq = newSeq.get(st);
+      return seq === undefined ? st : { ...st, stop_sequence: seq };
+    });
+  return { routeStops: outRouteStops, stopTimes: outStopTimes };
 }
