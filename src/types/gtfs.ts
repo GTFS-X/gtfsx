@@ -71,6 +71,7 @@ export interface Route {
   _cost_per_revenue_hour?: number;  // UI-only
   _avg_speed_mph?: number;          // UI-only — Generate-service average speed (run-time estimates)
   _vehicles_required?: number;      // UI-only
+  _min_layover_min?: number;        // UI-only — schedule builder's minimum terminal layover (minutes)
   _direction_0_name?: string;       // UI-only, default "Outbound"
   _direction_1_name?: string;       // UI-only, default "Inbound"
   /** Imported columns the editor doesn't model, kept per row and re-emitted
@@ -127,6 +128,10 @@ export interface Trip {
   block_id?: string;
   shape_id?: string;
   wheelchair_accessible?: number;
+  /** UI-only, never exported: a stop time on this trip was typed by hand in the
+   *  timetable grid. Bulk schedule tools count these trips and protect them
+   *  unless the planner opts to overwrite (schedule builder, run-time tool). */
+  _hand_edited?: boolean;
   /** Imported columns the editor doesn't model, kept per row and re-emitted
    *  on export (services/feedPassthrough.ts). */
   _extra?: Record<string, string>;
