@@ -1,9 +1,11 @@
 // The tool contract and the preview vocabulary shared by every line-edit
 // tool. Tools are PURE functions over the session's base geometry and their
 // own params; the session layer (session.ts) owns the store, history,
-// preview and commit, so a tool never writes the feed.
+// preview and commit, so a tool never writes the feed except through its
+// commitExtras hook, which runs inside the commit's single history step.
 import type { RouteStop, Shape, ShapePoint, Trip } from '../../types/gtfs';
 import type {
+  LineEditNewShape,
   LineEditParamsByTool,
   LineEditSession,
   LineEditTarget,
@@ -49,6 +51,14 @@ export interface LineEditContext {
   pickRadiusM: number;
 }
 
+/** Feed write access for commitExtras (the store's own actions). */
+export interface LineEditWriter {
+  trips: Trip[];
+  routeStops: RouteStop[];
+  addTrip: (t: Trip) => void;
+  addRouteStop: (rs: RouteStop) => void;
+}
+
 export interface LineEditToolDef<T extends LineEditTool> {
   id: T;
   /** Short tool name for the banner ("Trim"). */
@@ -60,6 +70,10 @@ export interface LineEditToolDef<T extends LineEditTool> {
    *  unchanged (nothing chosen yet, or a no-op/degenerate result). The commit
    *  writes exactly this — so the preview IS the result. */
   computeDraft(base: ShapePoint[], params: LineEditParamsByTool[T]): ShapePoint[] | null;
+  /** Shapes the commit creates (multi-shape tools). */
+  computeCreated?(base: ShapePoint[], params: LineEditParamsByTool[T], target: LineEditTarget): LineEditNewShape[];
+  /** Shape ids the commit deletes (multi-shape tools). */
+  computeRemoved?(params: LineEditParamsByTool[T], target: LineEditTarget): string[];
   /** New params for a map click, or null to ignore the click. */
   onMapClick(
     base: ShapePoint[],
@@ -76,12 +90,18 @@ export interface LineEditToolDef<T extends LineEditTool> {
   /** Why Done is unavailable for tool-specific reasons (routing pending, an
    *  unbridged gap…), or null. Checked after the generic validity checks. */
   blocker?(session: LineEditSession<T>): string | null;
+  /** Other shapes the result was computed from; commit refuses if any of
+   *  them changed since (same rule as the target's `base`). */
+  dependencies?(params: LineEditParamsByTool[T]): { shapeId: string; points: ShapePoint[] }[];
   /** Async completion of a step (road routing). Returns the completed params,
    *  or null when nothing is pending. Applied to the same step, no new undo. */
   refine?(base: ShapePoint[], params: LineEditParamsByTool[T]): Promise<LineEditParamsByTool[T]> | null;
   /** What the commit will do to data beyond the geometry (trips, stops) —
    *  shown in the banner before Done and reported after it. */
   impact?(session: LineEditSession<T>, ctx: LineEditContext): string[];
+  /** Feed writes beyond geometry (stub trip, stop copies), run inside the
+   *  commit's single history step after the shapes are written. */
+  commitExtras?(session: LineEditSession<T>, w: LineEditWriter): void;
   /** Done with no change just closes the tool (the vertex editor). */
   doneWithoutChange?: boolean;
   /** The tool's own map control renders the line (the vertex editor's

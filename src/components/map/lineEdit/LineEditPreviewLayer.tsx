@@ -92,14 +92,14 @@ export function LineEditPreviewLayer() {
     filter: roles('draft', 'created'),
     layout: {
       'symbol-placement': 'line',
-      'symbol-spacing': 70,
-      'text-field': '▸',
-      'text-size': 18,
+      'symbol-spacing': 60,
+      'text-field': '▶',
+      'text-size': 13,
       'text-keep-upright': false,
       'text-allow-overlap': true,
       'text-font': ['DIN Pro Bold', 'Arial Unicode MS Bold'],
     },
-    paint: { 'text-color': '#FFFFFF', 'text-halo-color': '#3D2E22', 'text-halo-width': 1 },
+    paint: { 'text-color': '#FFFFFF', 'text-halo-color': '#3D2E22', 'text-halo-width': 1.5 },
   };
   const vertices: LayerProps = {
     id: 'line-edit-vertices',
@@ -140,12 +140,13 @@ export function LineEditPreviewLayer() {
           and labels go on top of everything. */}
       <Layer {...original} beforeId={ROUTE_LABELS_LAYER_ID} />
       <Layer {...removed} beforeId={ROUTE_LABELS_LAYER_ID} />
-      <Layer {...connector} beforeId={ROUTE_LABELS_LAYER_ID} />
       <Layer {...casing} beforeId={ROUTE_LABELS_LAYER_ID} />
       <Layer {...draft} beforeId={ROUTE_LABELS_LAYER_ID} />
       <Layer {...created} beforeId={ROUTE_LABELS_LAYER_ID} />
       <Layer {...added} beforeId={ROUTE_LABELS_LAYER_ID} />
       <Layer {...arrows} />
+      {/* Over the draft: the bridge across a gap must read as a connector. */}
+      <Layer {...connector} beforeId="line-edit-arrows" />
       <Layer {...vertices} />
       <Layer {...endpoints} />
       <Layer {...labels} />

@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store';
-import { isShapeSharedWithOtherRoute, routeStopsToCopy } from './routePanelHelpers';
-import { generateId } from '../../services/idGenerator';
+import { isShapeSharedWithOtherRoute } from './routePanelHelpers';
 import { snapToRoadDetailed, pathLengthMeters } from '../../services/snapToRoad';
 import { SnapWarningDialog } from '../map/SnapWarningDialog';
-import { duplicateShapePoints, duplicateShapeRouteLink } from '../../services/shapeHelpers';
 import { deriveRouteShapeIds } from '../../services/routeShapes';
 import { commitShapeGeometry } from '../../services/shapeEdit';
 import { cancelLineEdit, getLineEditTool, startLineEdit } from '../../services/lineEdit';
@@ -22,12 +20,10 @@ import { formatDistance, formatSpeed, kmToMeters } from '../../utils/units';
  *
  *   1. The "Add new shape" button is always visible (it used to disappear
  *      with a "both directions have shapes" message once two were drawn).
- *   2. Per-shape Duplicate button — clones points + creates a stub trip
- *      so the new shape immediately appears in the list.
- *   3. Per-shape line tools (services/lineEdit): Edit Shape (vertices),
- *      Extend, Trim, Reverse, Simplify. Each opens a line-edit session on
- *      the map — preview, Cancel / Done / Esc, ⌘Z steps the draft — and
- *      nothing reaches the feed until Done.
+ *   2. Per-shape line tools (services/lineEdit): Edit Shape (vertices),
+ *      Extend, Trim, Split, Join, Reverse, Simplify, Duplicate. Each opens a
+ *      line-edit session on the map — preview, Cancel / Done / Esc, ⌘Z
+ *      steps the draft — and nothing reaches the feed until Done.
  */
 /** Write the window-global handoff flags MapView reads (see
  *  src/types/window.d.ts). Module-level so the component body doesn't mutate
@@ -40,24 +36,20 @@ function setWindowFlags(flags: Partial<Pick<Window,
 export function RouteShapesTab() {
   const {
     routes, trips, shapes,
-    routeStops, addRouteStop,
+    routeStops,
     selectedRouteId,
     setMapMode, setDrawingRouteId, setDrawingNewRoute,
     setRouteDetailTab, setStopsPanelShapeId, setStopPlacementDirection,
-    addShape, addTrip,
     removeShapeFromRoute, renameShape,
-    recalcShapeDistances,
     hiddenShapeIds, toggleShapeVisibility,
   } = useStore(useShallow((s) => ({
     routes: s.routes, trips: s.trips, shapes: s.shapes,
-    routeStops: s.routeStops, addRouteStop: s.addRouteStop,
+    routeStops: s.routeStops,
     selectedRouteId: s.selectedRouteId,
     setMapMode: s.setMapMode, setDrawingRouteId: s.setDrawingRouteId, setDrawingNewRoute: s.setDrawingNewRoute,
     setRouteDetailTab: s.setRouteDetailTab,
     setStopsPanelShapeId: s.setStopsPanelShapeId, setStopPlacementDirection: s.setStopPlacementDirection,
-    addShape: s.addShape, addTrip: s.addTrip,
     removeShapeFromRoute: s.removeShapeFromRoute, renameShape: s.renameShape,
-    recalcShapeDistances: s.recalcShapeDistances,
     hiddenShapeIds: s.hiddenShapeIds, toggleShapeVisibility: s.toggleShapeVisibility,
   })));
 
@@ -74,10 +66,6 @@ export function RouteShapesTab() {
   } | null>(null);
   const [confirmDeleteShapeId, setConfirmDeleteShapeId] = useState<string | null>(null);
   const [warnEditShapeId, setWarnEditShapeId] = useState<string | null>(null);
-  // Duplicate-shape options popover.
-  const [dupPromptShapeId, setDupPromptShapeId] = useState<string | null>(null);
-  const [dupReverse, setDupReverse] = useState(false);
-  const [dupCopyStops, setDupCopyStops] = useState(true);
   // Result of the last "Recompute distances" press, shown under the button.
   // Keyed by route so switching routes doesn't show another route's result.
   const [recomputeResult, setRecomputeResult] = useState<{ routeId: string; text: string } | null>(null);
@@ -238,69 +226,6 @@ export function RouteShapesTab() {
   };
   const handleKeepCurrentShape = () => setSnapWarn(null);
 
-  // Duplicate the shape + a trip pointing at it. Without the trip the new
-  // shape would be invisible in this panel's list (which derives from trips
-  // with shape_ids). The trip clone is intentionally minimal — same
-  // direction + service + headsign with "(copy)" appended — so the user
-  // can immediately reassign or rename in the timetable.
-  const handleDuplicateShape = (
-    shapeId: string,
-    opts: { reverse: boolean; copyStops: boolean } = { reverse: false, copyStops: true },
-  ) => {
-    const shape = shapes.find((s) => s.shape_id === shapeId);
-    if (!shape) return;
-    // Only this route's trips and stops are copied: a shape shared with another
-    // route must not hand the copy that route's trip or pattern.
-    const routeTrips = trips.filter((t) => t.route_id === route.route_id);
-    const sourceTrip = routeTrips.find((t) => t.shape_id === shapeId);
-    const stopsToCopy = routeStopsToCopy(routeStops, route.route_id, shapeId);
-    const newShapeId = generateId('shape');
-
-    // Optionally reverse the vertex order (re-sequenced). This flips geometry
-    // only: direction lives on trips/stops, and the copy's stub trip and copied
-    // stops keep the source's direction. recalcShapeDistances then recomputes
-    // shape_dist_traveled.
-    let points = duplicateShapePoints(shape.points);
-    if (opts.reverse) {
-      points = points.slice().reverse().map((p, i) => ({ ...p, shape_pt_sequence: i }));
-    }
-    // A copy that gets no stub trip and no copied stops (the source has no
-    // trips, and either no stops or "Copy stops" is off) only belongs to the
-    // route via _route_id; without it the copy would vanish from this list.
-    const routeLink = duplicateShapeRouteLink(shapeId, route.route_id, opts.copyStops, routeTrips, stopsToCopy);
-    addShape({
-      shape_id: newShapeId,
-      points,
-      _name: shape._name ? `${shape._name} (copy)` : undefined,
-      ...(routeLink ? { _route_id: routeLink } : {}),
-    });
-    recalcShapeDistances(newShapeId);
-
-    if (sourceTrip) {
-      addTrip({
-        ...sourceTrip,
-        trip_id: generateId('trip'),
-        shape_id: newShapeId,
-        trip_headsign: sourceTrip.trip_headsign
-          ? `${sourceTrip.trip_headsign} (copy)`
-          : '',
-      });
-    }
-
-    // Optionally copy the shape's stops onto the copy, reversing their order to
-    // match when the vertices are reversed.
-    if (opts.copyStops) {
-      const n = stopsToCopy.length;
-      stopsToCopy.forEach((rs, i) => {
-        // Drop _uid so each copied instance gets its own fresh handle
-        // (addRouteStop only stamps one when absent).
-        const { _uid: _drop, ...base } = rs;
-        void _drop;
-        addRouteStop({ ...base, shape_id: newShapeId, stop_sequence: opts.reverse ? n - 1 - i : i });
-      });
-    }
-  };
-
   return (
     <div className="mb-4">
       {mapMode === 'edit_shape' && (
@@ -399,14 +324,6 @@ export function RouteShapesTab() {
                         Edit Stops
                       </button>
                       <button
-                        onClick={() => setDupPromptShapeId(dupPromptShapeId === shape!.shape_id ? null : shape!.shape_id)}
-                        className={`px-2 py-1.5 rounded text-[11px] font-semibold transition-colors
-                          ${dupPromptShapeId === shape!.shape_id ? 'bg-coral-light text-coral' : 'bg-sand text-brown hover:bg-coral-light hover:text-coral'}`}
-                        title="Duplicate shape (with options)"
-                      >
-                        Duplicate
-                      </button>
-                      <button
                         onClick={() => handleResnapShape(shape!.shape_id)}
                         disabled={snappingShapeId === shape!.shape_id}
                         className="px-2 py-1.5 bg-sand text-brown rounded text-[11px] font-semibold hover:bg-coral-light hover:text-coral transition-colors disabled:opacity-50"
@@ -444,52 +361,6 @@ export function RouteShapesTab() {
                         </button>
                       );
                     })}
-                  </div>
-                )}
-
-                {/* Duplicate options — reverse the vertex order (geometry only;
-                    the copy keeps the source's direction) and/or copy the
-                    shape's stops. */}
-                {dupPromptShapeId === shape!.shape_id && (
-                  <div className="mx-3 mb-2 p-2 bg-cream border border-sand rounded-lg">
-                    <p className="text-[11px] text-dark-brown font-semibold mb-2">
-                      Duplicate this shape
-                    </p>
-                    <label className="flex items-center gap-2 text-[11px] text-dark-brown mb-1.5 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={dupReverse}
-                        onChange={(e) => setDupReverse(e.target.checked)}
-                        className="accent-coral"
-                      />
-                      Reverse vertex order (line runs the other way; trip direction unchanged)
-                    </label>
-                    <label className="flex items-center gap-2 text-[11px] text-dark-brown mb-2 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={dupCopyStops}
-                        onChange={(e) => setDupCopyStops(e.target.checked)}
-                        className="accent-coral"
-                      />
-                      Copy stops{dupReverse ? ' (reversed to match)' : ''}
-                    </label>
-                    <div className="flex gap-1">
-                      <button
-                        onClick={() => setDupPromptShapeId(null)}
-                        className="flex-1 px-2 py-1.5 bg-sand text-brown rounded text-[11px] font-semibold hover:bg-coral-light hover:text-coral transition-colors"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        onClick={() => {
-                          handleDuplicateShape(shape!.shape_id, { reverse: dupReverse, copyStops: dupCopyStops });
-                          setDupPromptShapeId(null);
-                        }}
-                        className="flex-1 px-2 py-1.5 bg-coral text-white rounded text-[11px] font-semibold hover:bg-[#d4603a] transition-colors"
-                      >
-                        Duplicate
-                      </button>
-                    </div>
                   </div>
                 )}
 
@@ -640,6 +511,9 @@ export function RouteShapesTab() {
 const LINE_TOOL_BUTTONS: { tool: LineEditTool; label: string; title: string }[] = [
   { tool: 'extend', label: 'Extend', title: 'Draw new segments from either end (optionally snapped to roads)' },
   { tool: 'trim', label: 'Trim', title: 'Cut this shape at a point and keep one side' },
+  { tool: 'split', label: 'Split', title: 'Split this shape in two at a point' },
+  { tool: 'combine', label: 'Join', title: 'Join other lines onto this shape, in order' },
   { tool: 'reverse', label: 'Reverse', title: 'Make this shape run the other way' },
   { tool: 'simplify', label: 'Simplify', title: 'Remove vertices within a tolerance' },
+  { tool: 'duplicate', label: 'Duplicate', title: 'Add an independent copy of this shape' },
 ];

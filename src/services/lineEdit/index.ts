@@ -37,3 +37,16 @@ export {
   SIMPLIFY_PRESETS_M,
   SIMPLIFY_MAX_M,
 } from './singleShapeTools';
+export {
+  splitTool,
+  duplicateTool,
+  combineTool,
+  combineGaps,
+  combineCandidates,
+  addCombinePart,
+  removeCombinePart,
+  moveCombinePart,
+  flipCombinePart,
+  setCombineGapMode,
+  JOIN_TOLERANCE_M,
+} from './multiShapeTools';

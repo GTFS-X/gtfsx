@@ -2,7 +2,8 @@
 // store. Contract (types/lineEdit.ts):
 //   start / params / click / step-undo / cancel  → UI state only (uiSlice.lineEdit)
 //   commit                                       → ONE feed history step, writing
-//                                                  exactly session.draft
+//                                                  exactly the session's draft,
+//                                                  created and removed shapes
 import { create } from 'zustand';
 import { useStore } from '../../store';
 import { historyTransaction } from '../../store/history';
@@ -50,13 +51,19 @@ function computeStep<T extends LineEditTool>(
   params: LineEditParamsByTool[T],
   target: LineEditTarget,
 ): LineEditStep<T> {
-  void target;
-  return { params, draft: def.computeDraft(base, params) };
+  return {
+    params,
+    draft: def.computeDraft(base, params),
+    created: def.computeCreated?.(base, params, target) ?? [],
+    removed: def.computeRemoved?.(params, target) ?? [],
+  };
 }
 
 const stepOf = <T extends LineEditTool>(s: LineEditSession<T>): LineEditStep<T> => ({
   params: s.params,
   draft: s.draft,
+  created: s.created,
+  removed: s.removed,
 });
 
 /** Run the tool's async completion (road routing) for the current step, and
@@ -98,6 +105,8 @@ export function startLineEdit(tool: LineEditTool, shapeId: string, opts: { route
     future: [],
   };
   st.setLineEdit(session);
+  // A new tool supersedes the last commit's report (it may since be undone).
+  useLineEditReport.setState({ report: null });
   refineCurrentStep();
   return true;
 }
@@ -163,14 +172,17 @@ export function cancelLineEdit(): void {
   if (get().lineEdit) get().setLineEdit(null);
 }
 
-/** True when the target shape changed (or vanished) after the session began —
- *  e.g. a feed-level undo — so the draft no longer applies. */
+/** True when the target shape (or another shape the result depends on)
+ *  changed or vanished after the session began — e.g. a feed-level undo — so
+ *  the draft no longer applies. */
 export function lineEditIsStale(session: LineEditSession, shapes: Shape[]): boolean {
   const shape = shapes.find((x) => x.shape_id === session.target.shapeId);
-  return !shape || shape.points !== session.base;
+  if (!shape || shape.points !== session.base) return true;
+  const deps = getLineEditTool(session.tool).dependencies?.(session.params as never) ?? [];
+  return deps.some((d) => shapes.find((x) => x.shape_id === d.shapeId)?.points !== d.points);
 }
 
-const hasOutput = (o: LineEditOutput) => !!o.draft;
+const hasOutput = (o: LineEditOutput) => !!o.draft || o.created.length > 0 || o.removed.length > 0;
 
 function invalidLine(points: ShapePoint[]): string | null {
   if (points.length < 2) return 'would have fewer than 2 points';
@@ -192,6 +204,11 @@ export function lineEditBlocker(session: LineEditSession, shapes: Shape[]): stri
     const bad = invalidLine(session.draft);
     if (bad) return bad === 'would have fewer than 2 points' ? 'The result would have fewer than 2 points.' : `The result ${bad}.`;
   }
+  for (const c of session.created) {
+    const bad = invalidLine(c.points);
+    if (bad) return `${c.label} ${bad}.`;
+    if (shapes.some((s) => s.shape_id === c.shapeId)) return `Shape id ${c.shapeId} is already taken — cancel and start again.`;
+  }
   return null;
 }
 
@@ -207,7 +224,7 @@ export const useLineEditReport = create<{ report: { title: string; lines: string
 
 export type LineEditCommitResult = { ok: true; notices?: string[] } | { ok: false; error: string };
 
-/** Write the draft to the feed as ONE undoable step and close the
+/** Write the session's output to the feed as ONE undoable step and close the
  *  session. Refuses (and keeps the session open, feed untouched) if blocked. */
 export function commitLineEdit(): LineEditCommitResult {
   const st = get();
@@ -235,6 +252,20 @@ export function commitLineEdit(): LineEditCommitResult {
       get().updateShapePoints(s.target.shapeId, renumber(s.draft));
       reports.push(get().recalcShapeDistances(s.target.shapeId));
     }
+    for (const c of s.created) {
+      get().addShape({
+        shape_id: c.shapeId,
+        points: renumber(c.points),
+        ...(c.name ? { _name: c.name } : {}),
+        ...(c.routeId ? { _route_id: c.routeId } : {}),
+      });
+      reports.push(get().recalcShapeDistances(c.shapeId));
+    }
+    if (def.commitExtras) {
+      const w = get();
+      def.commitExtras(s, { trips: w.trips, routeStops: w.routeStops, addTrip: w.addTrip, addRouteStop: w.addRouteStop });
+    }
+    for (const id of s.removed) get().removeShape(id);
   });
 
   const notices = [...impact, ...reports.map(clearedTripsMessage).filter((m): m is string => !!m)];
@@ -247,7 +278,7 @@ export function commitLineEdit(): LineEditCommitResult {
 }
 
 /** Everything the preview layer draws for a session: the draft line (when
- *  there is one) plus the tool's extras. Pure — safe to call
+ *  there is one), created lines, plus the tool's extras. Pure — safe to call
  *  per render. */
 export function buildLineEditPreview(session: LineEditSession): GeoJSON.FeatureCollection {
   const def = getLineEditTool(session.tool) as LineEditToolDef<LineEditTool>;
@@ -255,6 +286,9 @@ export function buildLineEditPreview(session: LineEditSession): GeoJSON.FeatureC
   const features: LineEditPreviewFeature[] = [...(def.previewExtras?.(session.base, session.params, session) ?? [])];
   const lines: LineEditPreviewFeature[] = [];
   if (session.draft && session.draft.length >= 2) lines.push(feature(lineEditLineGeometry(session.draft), 'draft'));
+  for (const c of session.created) {
+    if (c.points.length >= 2) lines.push(feature(lineEditLineGeometry(c.points), 'created', c.label));
+  }
   // Result lines go after the leading 'removed'/'original' context so they
   // paint on top where they meet.
   const at = features.findIndex((f) => f.properties.role !== 'removed' && f.properties.role !== 'original');

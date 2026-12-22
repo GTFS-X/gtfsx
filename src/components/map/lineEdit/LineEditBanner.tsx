@@ -1,25 +1,38 @@
 import { useMemo, useState, type ReactElement } from 'react';
 import { useStore } from '../../../store';
 import type {
+  CombineParams,
+  DuplicateParams,
   ExtendParams,
   LineEditSession,
   SimplifyParams,
+  SplitParams,
   TrimParams,
 } from '../../../types/lineEdit';
 import {
+  addCombinePart,
   cancelLineEdit,
+  combineCandidates,
+  combineGaps,
   commitLineEdit,
+  flipCombinePart,
   getLineEditTool,
+  JOIN_TOLERANCE_M,
   lineEditBlocker,
   lineEditImpact,
   lineEditIsStale,
+  moveCombinePart,
+  removeCombinePart,
+  setCombineGapMode,
   setLineEditParams,
   SIMPLIFY_MAX_M,
   SIMPLIFY_PRESETS_M,
   updateExtend,
 } from '../../../services/lineEdit';
+import { deriveRouteShapeIds } from '../../../services/routeShapes';
 import { formatShortDistance } from '../../../utils/units';
 import { Segmented } from '../../ui/Segmented';
+import { shapeEditLabel } from '../shapeEditLabel';
 import { lineEditTargetLabel } from './lineEditLabel';
 
 /**
@@ -43,7 +56,7 @@ export function LineEditBanner({ session }: { session: LineEditSession }) {
   );
   const blocker = lineEditBlocker(session, shapes);
   const stale = lineEditIsStale(session, shapes);
-  const hasOutput = !!session.draft;
+  const hasOutput = !!session.draft || session.created.length > 0 || session.removed.length > 0;
   // routeStops/trips are read so the impact text follows feed changes.
   const impact = useMemo(
     () => (hasOutput && !stale ? lineEditImpact(session) : []),
@@ -190,8 +203,136 @@ function SimplifyControls({ session }: { session: LineEditSession }) {
   );
 }
 
+function SplitControls({ session }: { session: LineEditSession }) {
+  const p = session.params as SplitParams;
+  return (
+    <div className="flex items-center gap-2">
+      <Label>Shape id + trips stay on</Label>
+      <Segmented
+        aria-label="Part that keeps the shape id and its trips"
+        value={p.originalKeeps === 'first' ? 0 : 1}
+        onChange={(i) => setLineEditParams<'split'>({ ...p, originalKeeps: i === 0 ? 'first' : 'second' })}
+        options={['Part 1', 'Part 2']}
+      />
+    </div>
+  );
+}
+
+function DuplicateControls({ session }: { session: LineEditSession }) {
+  const p = session.params as DuplicateParams;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] text-dark-brown">
+      <label className="flex items-center gap-1.5 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          className="accent-coral"
+          checked={p.reverse}
+          onChange={(e) => setLineEditParams<'duplicate'>({ ...p, reverse: e.target.checked })}
+        />
+        Reverse the copy (trip direction unchanged)
+      </label>
+      <label className={`flex items-center gap-1.5 select-none ${p.stopCount === 0 ? 'opacity-50' : 'cursor-pointer'}`}>
+        <input
+          type="checkbox"
+          className="accent-coral"
+          checked={p.copyStops && p.stopCount > 0}
+          disabled={p.stopCount === 0}
+          onChange={(e) => setLineEditParams<'duplicate'>({ ...p, copyStops: e.target.checked })}
+        />
+        Copy stops{p.stopCount > 0 ? ` (${p.stopCount})` : ' (none)'}
+      </label>
+    </div>
+  );
+}
+
+function CombineControls({ session }: { session: LineEditSession }) {
+  const p = session.params as CombineParams;
+  const shapes = useStore((s) => s.shapes);
+  const trips = useStore((s) => s.trips);
+  const routes = useStore((s) => s.routes);
+  const routeStops = useStore((s) => s.routeStops);
+  const unitSystem = useStore((s) => s.unitSystem);
+  const gaps = combineGaps(p.parts);
+  const open = gaps.map((g, i) => ({ g, i })).filter((x) => x.g > JOIN_TOLERANCE_M);
+  const routeShapeIds = useMemo(
+    () => (session.target.routeId
+      ? deriveRouteShapeIds(session.target.routeId, trips, routeStops, shapes)
+      : shapes.map((s) => s.shape_id)),
+    [session.target.routeId, trips, routeStops, shapes],
+  );
+  const candidates = combineCandidates(shapes, p, routeShapeIds);
+  const removable = p.parts.filter((x) => x.shapeId !== session.target.shapeId && x.refs === 0).length;
+  const name = (id: string) => shapeEditLabel(id, shapes, trips, routes) ?? id;
+  const set = (next: CombineParams) => setLineEditParams<'combine'>(next);
+
+  return (
+    <div className="flex flex-col items-stretch gap-1.5 w-full text-[11px] text-dark-brown">
+      <ol className="flex flex-col gap-1" data-testid="combine-parts">
+        {p.parts.map((part, i) => (
+          <li key={part.shapeId} className="flex items-center gap-1.5 bg-cream rounded px-2 py-1">
+            <span className="font-bold w-4 text-center">{i + 1}</span>
+            <span className="flex-1 truncate" title={part.shapeId}>
+              {name(part.shapeId)}{part.shapeId === session.target.shapeId ? ' (result)' : ''}{part.flip ? ' · reversed' : ''}
+            </span>
+            {i > 0 && gaps[i - 1] > JOIN_TOLERANCE_M && (
+              <span className="text-amber-800" title="Gap from the previous line's end">
+                gap {formatShortDistance(gaps[i - 1], unitSystem)}
+              </span>
+            )}
+            <button className={smallBtn} aria-label={`Move line ${i + 1} up`} disabled={i === 0} onClick={() => set(moveCombinePart(p, i, -1))}>↑</button>
+            <button className={smallBtn} aria-label={`Move line ${i + 1} down`} disabled={i === p.parts.length - 1} onClick={() => set(moveCombinePart(p, i, 1))}>↓</button>
+            <button className={smallBtn} aria-label={`Reverse line ${i + 1}`} title="Join this line the other way round" onClick={() => set(flipCombinePart(p, i))}>⇄</button>
+            {part.shapeId !== session.target.shapeId && (
+              <button className={smallBtn} aria-label={`Remove line ${i + 1}`} onClick={() => set(removeCombinePart(p, part.shapeId))}>×</button>
+            )}
+          </li>
+        ))}
+      </ol>
+      {candidates.length > 0 && (
+        <select
+          aria-label="Add a line"
+          value=""
+          onChange={(e) => {
+            const sh = shapes.find((s) => s.shape_id === e.target.value);
+            if (sh) set(addCombinePart(p, sh, { trips, routeStops }));
+          }}
+          className="border border-sand rounded px-2 py-1 bg-white"
+        >
+          <option value="">Add a line from this route…</option>
+          {candidates.map((s) => <option key={s.shape_id} value={s.shape_id}>{name(s.shape_id)}</option>)}
+        </select>
+      )}
+      {open.length > 0 && (
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <Label>{`Bridge ${open.length === 1 ? 'the gap' : `${open.length} gaps`}`}</Label>
+          <Segmented
+            aria-label="Bridge gaps with"
+            value={p.gapMode === 'straight' ? 0 : p.gapMode === 'snap' ? 1 : -1}
+            onChange={(i) => set(setCombineGapMode(p, i === 0 ? 'straight' : 'snap'))}
+            options={['Straight connector', 'Snap to roads']}
+          />
+        </div>
+      )}
+      {removable > 0 && (
+        <label className="flex items-center justify-center gap-1.5 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            className="accent-coral"
+            checked={p.removeJoined}
+            onChange={(e) => set({ ...p, removeJoined: e.target.checked })}
+          />
+          Delete the {removable === 1 ? 'joined line' : `${removable} joined lines`} nothing else uses
+        </label>
+      )}
+    </div>
+  );
+}
+
 const TOOL_CONTROLS: Partial<Record<LineEditSession['tool'], (p: { session: LineEditSession }) => ReactElement>> = {
   trim: TrimControls,
   extend: ExtendControls,
   simplify: SimplifyControls,
+  split: SplitControls,
+  duplicate: DuplicateControls,
+  combine: CombineControls,
 };

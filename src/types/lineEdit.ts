@@ -3,12 +3,12 @@ import type { ShapePoint } from './gtfs';
 /**
  * Line-edit mode — the shared foundation for every map tool that reshapes
  * shapes: trim, edit vertices, extend, reverse, simplify (one shape) and
- * (and, next, tools that create or consume shapes).
+ * split, duplicate, combine (which also create or consume shapes).
  *
  * A session is pure UI state (uiSlice.lineEdit, never in HISTORY_KEYS or the
  * persisted keys): entering a tool, previewing and cancelling never touch the
  * feed. Only commitLineEdit() writes, as ONE undoable history step, and it
- * writes exactly the `draft` the preview was drawing.
+ * writes exactly the `draft` / `created` / `removed` the preview was drawing.
  *
  * See services/lineEdit/ for the API and the tool registry.
  */
@@ -20,13 +20,16 @@ export type LineEditTool =
   | 'vertices'
   | 'extend'
   | 'reverse'
-  | 'simplify';
+  | 'simplify'
+  | 'split'
+  | 'duplicate'
+  | 'combine';
 
 export type LngLat = [number, number];
 
 /** What the session edits: always one target shape, with the route /
  *  direction it serves resolved at entry (via its first trip, else the draft
- *  _route_id). */
+ *  _route_id). Multi-shape tools name their other inputs in their params. */
 export interface LineEditTarget {
   shapeId: string;
   routeId: string | null;
@@ -74,18 +77,99 @@ export interface SimplifyParams {
   toleranceM: number;
 }
 
+/** A point on a line: on segment `seg` (between vertex seg and seg+1) at
+ *  fraction `t`, or exactly on vertex `seg` when t === 0. */
+export interface LinePosition {
+  seg: number;
+  t: number;
+  point: LngLat;
+}
+
+/** Split: cut the line in two at `at`. The ORIGINAL shape id (and with it
+ *  every trip and stop pattern that references it) stays with the part named
+ *  by `originalKeeps`; the other part becomes `newShapeId`. */
+export interface SplitParams {
+  at: LinePosition | null;
+  originalKeeps: 'first' | 'second';
+  newShapeId: string;
+  /** The source shape's name at entry (names the new part). */
+  sourceName?: string;
+}
+
+/** Duplicate: an independent copy (optionally reversed, optionally with the
+ *  route's stops and a stub trip), the original untouched. */
+export interface DuplicateParams {
+  newShapeId: string;
+  newTripId: string;
+  reverse: boolean;
+  copyStops: boolean;
+  /** Captured at entry: the source's name, and whether this route has a trip
+   *  / stops on it (decides the stub trip, the stop copy and the route link). */
+  sourceName?: string;
+  hasTrip: boolean;
+  stopCount: number;
+}
+
+/** One input line of a combine, in join order. `points` is the store's array
+ *  at the time it was added (commit refuses if it changed since). */
+export interface CombinePart {
+  shapeId: string;
+  flip: boolean;
+  points: ShapePoint[];
+  /** Trips + route stops that reference this shape when it was added. Only
+   *  an unreferenced line may be deleted by `removeJoined`. */
+  refs: number;
+}
+
+/** How a combine bridges the gap between consecutive lines. */
+export type CombineGapMode = 'straight' | 'snap';
+
+/** Combine/join: lines joined end to start in `parts` order (the target is
+ *  one of them), written onto the target shape. Gaps wider than the join
+ *  tolerance must be bridged explicitly (`gapMode`); nothing is assumed. */
+export interface CombineParams {
+  parts: CombinePart[];
+  gapMode: CombineGapMode | null;
+  snapState: SnapState;
+  /** Routed connector per join (index i joins parts[i] → parts[i+1]); null
+   *  for joins that need none. Only meaningful with gapMode 'snap'. */
+  connectors: (LngLat[] | null)[] | null;
+  /** Also delete the other input lines — only offered for lines nothing
+   *  (no trip, no route stop) references. */
+  removeJoined: boolean;
+}
+
 export interface LineEditParamsByTool {
   trim: TrimParams;
   vertices: VerticesParams;
   extend: ExtendParams;
   reverse: ReverseParams;
   simplify: SimplifyParams;
+  split: SplitParams;
+  duplicate: DuplicateParams;
+  combine: CombineParams;
 }
 
-/** What a set of params produces. Commit writes exactly this. */
+/** A shape a commit will create. */
+export interface LineEditNewShape {
+  shapeId: string;
+  points: ShapePoint[];
+  name?: string;
+  /** Draft route link (Shape._route_id) so the shape is listed under its
+   *  route before any trip uses it. */
+  routeId?: string;
+  /** Short preview label ("Part 2", "Copy"). */
+  label: string;
+}
+
+/** What a set of params produces: the target's new geometry plus any shapes
+ *  created or removed. Commit writes exactly this. */
 export interface LineEditOutput {
   /** Proposed geometry for the target, or null when it is unchanged. */
   draft: ShapePoint[] | null;
+  created: LineEditNewShape[];
+  /** Shape ids the commit deletes (never one that is still referenced). */
+  removed: string[];
 }
 
 /** One reversible step of a session: the tool's parameters and what they

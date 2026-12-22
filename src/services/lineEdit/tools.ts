@@ -6,6 +6,7 @@
 // components/map/lineEdit/LineEditBanner.tsx).
 import type { LineEditTool, TrimParams } from '../../types/lineEdit';
 import { nearestVertexIndex, trimShapeAtIndex } from '../shapeHelpers';
+import { combineTool, duplicateTool, splitTool } from './multiShapeTools';
 import { extendTool, reverseTool, simplifyTool, verticesTool } from './singleShapeTools';
 import { endpointFeatures, feature, lineOf, pointOf, type LineEditToolDef } from './toolTypes';
 
@@ -55,6 +56,9 @@ export const LINE_EDIT_TOOLS: { [T in LineEditTool]: LineEditToolDef<T> } = {
   extend: extendTool,
   reverse: reverseTool,
   simplify: simplifyTool,
+  split: splitTool,
+  duplicate: duplicateTool,
+  combine: combineTool,
 };
 
 export function getLineEditTool<T extends LineEditTool>(tool: T): LineEditToolDef<T> {
