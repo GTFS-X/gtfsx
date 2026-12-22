@@ -1,3 +1,4 @@
+import { setRouteDirection } from '../../services/routeDirection';
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../store';
 import { DISMISSIBLE_RULE_LABELS } from '../../services/validation';
@@ -136,10 +137,10 @@ export function ValidationPanel() {
         if (trip) {
           state.selectRoute(trip.route_id);
           state.setTimetableServiceId(trip.service_id);
-          state.setTimetableDirectionId(trip.direction_id);
           // A shaped trip opens on its shape; a shapeless "ghost" trip opens on
-          // the synthetic "No shape" bucket so the grid actually shows it.
-          state.setTimetableShapeId(trip.shape_id || noShapeBucketId(trip.direction_id));
+          // the synthetic "No shape" bucket so the grid actually shows it. Via
+          // setRouteDirection so the Routes › Stops rail follows.
+          setRouteDirection(trip.route_id, trip.direction_id, trip.shape_id || noShapeBucketId(trip.direction_id));
         }
       }
     }

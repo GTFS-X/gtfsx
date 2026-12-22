@@ -1,3 +1,4 @@
+import { setRouteDirection } from '../../services/routeDirection';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store';
@@ -42,7 +43,7 @@ export function RouteShapesTab() {
     routeStops, addRouteStop,
     selectedRouteId,
     setMapMode, setDrawingRouteId, setDrawingNewRoute,
-    setEditingShapeId, setRouteDetailTab, setStopsPanelShapeId, setStopPlacementDirection,
+    setEditingShapeId, setRouteDetailTab,
     addShape, addTrip,
     removeShapeFromRoute, renameShape,
     recalcShapeDistances,
@@ -53,7 +54,6 @@ export function RouteShapesTab() {
     selectedRouteId: s.selectedRouteId,
     setMapMode: s.setMapMode, setDrawingRouteId: s.setDrawingRouteId, setDrawingNewRoute: s.setDrawingNewRoute,
     setEditingShapeId: s.setEditingShapeId, setRouteDetailTab: s.setRouteDetailTab,
-    setStopsPanelShapeId: s.setStopsPanelShapeId, setStopPlacementDirection: s.setStopPlacementDirection,
     addShape: s.addShape, addTrip: s.addTrip,
     removeShapeFromRoute: s.removeShapeFromRoute, renameShape: s.renameShape,
     recalcShapeDistances: s.recalcShapeDistances,
@@ -133,8 +133,8 @@ export function RouteShapesTab() {
       patterns.find((p) => p.shapeId === shapeId)?.directionId ??
       trips.find((t) => t.shape_id === shapeId)?.direction_id ??
       0;
-    setStopsPanelShapeId(shapeId);
-    setStopPlacementDirection(dir);
+    // Shared pick: the Timetable follows the shape the user jumped to.
+    setRouteDirection(selectedRouteId, dir, shapeId);
     // Don't pan/zoom the map when jumping to a shape's stops (Mark: the auto-fit
     // to the whole route is disorienting mid-edit). Reuse the one-shot fit guard.
     setWindowFlags({ __suppressNextRouteFit: true });

@@ -1,3 +1,4 @@
+import { setRouteDirection } from '../../services/routeDirection';
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store';
@@ -33,11 +34,9 @@ export function MareyChart() {
   const { byTrip: stopTimesByTrip } = useStopTimesIndex();
 
   const directionId = useStore((s) => s.timetableDirectionId);
-  const setDirectionId = useStore((s) => s.setTimetableDirectionId);
   const selectedServiceId = useStore((s) => s.timetableServiceId);
   const setSelectedServiceId = useStore((s) => s.setTimetableServiceId);
   const selectedShapeId = useStore((s) => s.timetableShapeId);
-  const setSelectedShapeId = useStore((s) => s.setTimetableShapeId);
 
   // Same derivation as the Timetable's main pane (patterns incl. no-shape
   // buckets, earliest-departure default, calendar ∪ calendar_dates services),
@@ -129,13 +128,10 @@ export function MareyChart() {
             selectedShapeId={effectiveShapeId}
             route={route}
             shapes={shapes}
-            onChange={(p) => {
-              setSelectedShapeId(p.shapeId);
-              if (p.directionId !== directionId) setDirectionId(p.directionId);
-            }}
+            onChange={(p) => setRouteDirection(selectedRouteId, p.directionId, p.shapeId)}
           />
         ) : (
-          <DirectionSelect directionId={directionId} onChange={setDirectionId} route={route} />
+          <DirectionSelect directionId={directionId} onChange={(d) => setRouteDirection(selectedRouteId, d)} route={route} />
         )}
         {(() => {
           const projected = data.trips.filter((t) => t.derived).length;

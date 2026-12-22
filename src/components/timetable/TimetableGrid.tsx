@@ -1,3 +1,4 @@
+import { setRouteDirection } from '../../services/routeDirection';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store';
@@ -100,11 +101,9 @@ export function TimetableGrid() {
   const unitSystem = useStore((s) => s.unitSystem);
   const selectRoute = useStore((s) => s.selectRoute);
   const directionId = useStore((s) => s.timetableDirectionId);
-  const setDirectionId = useStore((s) => s.setTimetableDirectionId);
   const selectedServiceId = useStore((s) => s.timetableServiceId);
   const setSelectedServiceId = useStore((s) => s.setTimetableServiceId);
   const selectedShapeId = useStore((s) => s.timetableShapeId);
-  const setSelectedShapeId = useStore((s) => s.setTimetableShapeId);
 
   const oppositeOpen = useStore((s) => s.timetableOppositeOpen);
   const setOppositeOpen = useStore((s) => s.setTimetableOppositeOpen);
@@ -931,9 +930,10 @@ export function TimetableGrid() {
 
   // Move the LEFT (main) pane onto a pattern — the shared action for the toolbar
   // direction control AND the left split header, so they stay in lockstep.
+  // Goes through setRouteDirection so the Routes › Stops Direction select (and
+  // the map highlight) follow — one selected direction per route.
   const handleSelectPattern = (p: ShapePattern) => {
-    setSelectedShapeId(p.shapeId);
-    if (p.directionId !== directionId) setDirectionId(p.directionId);
+    setRouteDirection(selectedRouteId, p.directionId, p.shapeId);
   };
   // ⇄ Swap the left and right pane selections in one click. The old left becomes
   // the explicit right pick; the old right becomes the left.
@@ -981,7 +981,7 @@ export function TimetableGrid() {
         onSelectRoute={(id) => selectRoute(id)}
         onSelectService={(id) => setSelectedServiceId(id)}
         onSelectPattern={handleSelectPattern}
-        onSelectDirection={(d) => setDirectionId(d)}
+        onSelectDirection={(d) => setRouteDirection(selectedRouteId, d)}
         onSetOpposite={(v) => setOppositeOpen(v)}
         canSwapDirections={routeDirCounts.total > 0}
         onSwapDirections={() => setModal({ type: 'swapdir' })}

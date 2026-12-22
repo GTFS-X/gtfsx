@@ -5,6 +5,13 @@ import type { LineEditSession } from '../types/lineEdit';
 
 /** How per-trip actions (interpolate / estimate / duplicate / apply-to-all /
  *  delete) present in the timetable grid's actions column. */
+/** A route's selected direction, plus the exact pattern (shape) when one was
+ *  picked. shapeId null = "whichever pattern is first in this direction". */
+export interface RouteDirectionPick {
+  directionId: 0 | 1;
+  shapeId: string | null;
+}
+
 export type TimetableRowActionStyle = 'menu' | 'strip' | 'flyout';
 
 export interface UISlice {
@@ -65,6 +72,15 @@ export interface UISlice {
   /** Left-pane width fraction (0–1) of the split view's draggable divider. 0.5 =
    *  even; clamped so neither pane collapses. In-memory UI pref like the others. */
   timetableSplitRatio: number;
+  /** The direction (and, for routes with several same-direction patterns, the
+   *  shape) the user last picked for each route — from the Timetable toggle,
+   *  the Routes › Stops Direction select, or a click on the route's line on the
+   *  map. The single source the rails sync from: services/routeDirection.ts
+   *  writes it and mirrors it into the per-surface fields (timetableDirectionId
+   *  / timetableShapeId and stopPlacementDirection / stopsPanelShapeId) for the
+   *  selected route, and restores it when the user comes back to a route.
+   *  UI state only — never persisted, never in history. */
+  routeDirections: Record<string, RouteDirectionPick>;
   selectedRouteId: string | null;
   selectedStopId: string | null;
   selectedTripId: string | null;
@@ -179,6 +195,9 @@ export interface UISlice {
   setTimetableHeadwayHints: (v: boolean) => void;
   setTimetableOppositeOpen: (v: boolean) => void;
   setTimetableSplitRatio: (v: number) => void;
+  /** Low-level write of one route's remembered pick — use
+   *  services/routeDirection.setRouteDirection from UI so the rails sync. */
+  rememberRouteDirection: (routeId: string, pick: RouteDirectionPick) => void;
   selectRoute: (id: string | null) => void;
   selectStop: (id: string | null) => void;
   selectTrip: (id: string | null) => void;
@@ -224,6 +243,7 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   timetableHeadwayHints: false,
   timetableOppositeOpen: false,
   timetableSplitRatio: 0.5,
+  routeDirections: {},
   selectedRouteId: null,
   selectedStopId: null,
   selectedTripId: null,
@@ -369,6 +389,7 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   setTimetableHeadwayHints: (v) => set((state) => { state.timetableHeadwayHints = v; }),
   setTimetableSplitRatio: (v) => set((state) => { state.timetableSplitRatio = v; }),
   setTimetableOppositeOpen: (v) => set((state) => { state.timetableOppositeOpen = v; }),
+  rememberRouteDirection: (routeId, pick) => set((state) => { state.routeDirections[routeId] = pick; }),
   selectRoute: (id) => set((state) => { state.selectedRouteId = id; }),
   selectStop: (id) => set((state) => { state.selectedStopId = id; }),
   selectTrip: (id) => set((state) => { state.selectedTripId = id; }),

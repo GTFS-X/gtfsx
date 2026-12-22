@@ -41,6 +41,7 @@ import { suggestStopName } from '../../services/suggestStopName';
 import { createDrawnShape } from '../../services/routeShapes';
 import { resolveStopPlacement } from '../../services/stopPlacement';
 import { cancelLineEdit, lineEditMapClick } from '../../services/lineEdit';
+import { currentRouteDirection, pickRouteLineHit, selectRouteDirectionFromMap } from '../../services/routeDirection';
 import { LineEditPreviewLayer } from './lineEdit/LineEditPreviewLayer';
 import { commitShapeGeometry, useShapeDistNotice } from '../../services/shapeEdit';
 import { routeThroughStops } from '../../services/routeGeometry';
@@ -1318,14 +1319,18 @@ export function MapView() {
         return;
       }
 
-      const routeFeature = e.features?.find((f: MapboxGeoJSONFeature) => f.layer?.id === 'route-lines');
+      // Topmost route wins; on a shared trunk of the selected route, keep the
+      // current direction (services/routeDirection.ts).
+      const routeFeature = pickRouteLineHit(e.features, currentRouteDirection(currentState));
       if (routeFeature?.properties) {
         const rid = routeFeature.properties.route_id;
         const did = routeFeature.properties.direction_id;
         const sid = routeFeature.properties.shape_id;
-        currentState.selectRoute(rid);
+        // Selects the route AND the clicked shape's direction, syncing the
+        // Timetable toggle + Routes › Stops select and the map highlight.
+        const dir = selectRouteDirectionFromMap(rid, typeof sid === 'string' && sid ? sid : null, typeof did === 'number' ? did as 0 | 1 : 0);
         setPopupRouteId(rid);
-        setPopupDirectionId(typeof did === 'number' ? did as 0 | 1 : 0);
+        setPopupDirectionId(dir);
         setPopupShapeId(typeof sid === 'string' && sid ? sid : null);
         setPopupStopId(null);
         setPopupFlexZoneId(null);
