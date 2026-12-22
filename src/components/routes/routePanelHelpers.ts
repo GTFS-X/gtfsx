@@ -4,10 +4,7 @@ import { useStore } from '../../store';
 import { deriveRouteShapeIds } from '../../services/routeShapes';
 import { flexOnlyRouteIds } from '../../services/flexRoutes';
 import { gtfsTimeToSeconds } from '../../utils/time';
-import { historyTransaction } from '../../store/history';
-import { primeShapeEditSnapshot, captureStopDists } from '../map/mapInteractions';
-import { raiseShapeDistNotice } from '../../services/shapeEdit';
-import type { Calendar, Route, RouteStop, Shape, ShapePoint, Stop, StopTime, Trip } from '../../types/gtfs';
+import type { Calendar, Route, RouteStop, Shape, Stop, StopTime, Trip } from '../../types/gtfs';
 import type { FlexZone } from '../../store/flexSlice';
 import type { RouteDetailTab } from '../../types/ui';
 
@@ -173,20 +170,3 @@ export function routeStopsToCopy(
     .sort((a, b) => a.stop_sequence - b.stop_sequence);
 }
 
-/**
- * Routes › Shapes › Simplify: replace the shape's points with the simplified
- * ones as ONE undo step, after recording the pre-simplify points as the
- * snapshot the upcoming edit_shape session restores on Cancel. The caller
- * then enters edit mode.
- */
-export function applyShapeSimplification(shapeId: string, simplified: ShapePoint[]): void {
-  const state = useStore.getState();
-  const original = state.shapes.find((s) => s.shape_id === shapeId)?.points;
-  if (!original) return;
-  primeShapeEditSnapshot(shapeId, original, captureStopDists(shapeId, state.trips, state.stopTimes));
-  const report = historyTransaction('Simplify shape', () => {
-    state.updateShapePoints(shapeId, simplified);
-    return useStore.getState().recalcShapeDistances(shapeId);
-  });
-  raiseShapeDistNotice(report);
-}

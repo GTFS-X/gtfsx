@@ -221,7 +221,7 @@ describe('wiring (source contracts — MapView needs a live Mapbox map)', () => 
   it('MapView: Esc in line_edit cancels; clicks go to the session; no window-global trim state', () => {
     const text = src('MapView.tsx');
     expect(text).toMatch(/if \(currentMode === 'line_edit'\) \{[\s\S]{0,400}?cancelLineEdit\(\)/);
-    expect(text).toMatch(/mapMode === 'line_edit'\) \{\s*lineEditMapClick\(/);
+    expect(text).toMatch(/mapMode === 'line_edit'\) \{[\s\S]{0,300}?lineEditMapClick\(/);
     expect(text).toContain('<LineEditPreviewLayer />');
     expect(text).not.toContain('__trimShape');
   });

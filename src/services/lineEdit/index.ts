@@ -9,8 +9,12 @@ export {
   commitLineEdit,
   lineEditBlocker,
   lineEditIsStale,
+  lineEditImpact,
+  lineEditContext,
   resolveLineEditTarget,
   buildLineEditPreview,
+  useLineEditReport,
+  DEFAULT_PICK_RADIUS_M,
   type LineEditCommitResult,
 } from './session';
 export {
@@ -21,4 +25,15 @@ export {
   type LineEditToolDef,
   type LineEditPreviewFeature,
   type LineEditPreviewRole,
+  type LineEditContext,
 } from './tools';
+export {
+  verticesTool,
+  extendTool,
+  reverseTool,
+  simplifyTool,
+  extendPath,
+  updateExtend,
+  SIMPLIFY_PRESETS_M,
+  SIMPLIFY_MAX_M,
+} from './singleShapeTools';

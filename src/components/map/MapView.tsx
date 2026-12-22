@@ -19,7 +19,6 @@ import { FlexLayer } from '../flex/FlexLayer';
 import { DemandDotsLayer } from './DemandDotsLayer';
 import { MapLayerControls } from './MapLayerControls';
 import { createFlexZoneWithRoute, nextFlexZoneName } from '../flex/flexHelpers';
-import { shapeEditLabel } from './shapeEditLabel';
 import { stopsInsidePolygon, stopsInPolygonTurf } from '../fares/fareZoneHelpers';
 import type { MapStyleId } from './MapLayerControls';
 import {
@@ -40,11 +39,15 @@ import { SnapWarningDialog } from './SnapWarningDialog';
 import { suggestStopName } from '../../services/suggestStopName';
 import { createDrawnShape } from '../../services/routeShapes';
 import { resolveStopPlacement } from '../../services/stopPlacement';
-import { cancelLineEdit, lineEditMapClick } from '../../services/lineEdit';
+import {
+  cancelLineEdit, commitLineEdit, lineEditMapClick, setLineEditParams, startLineEdit,
+} from '../../services/lineEdit';
+import { LineEditBanner } from './lineEdit/LineEditBanner';
+import { LineEditReportToast } from './lineEdit/LineEditReportToast';
+import type { LineEditSession, LngLat as LineLngLat } from '../../types/lineEdit';
 import { LineEditPreviewLayer } from './lineEdit/LineEditPreviewLayer';
-import { commitShapeGeometry, useShapeDistNotice } from '../../services/shapeEdit';
+import { useShapeDistNotice } from '../../services/shapeEdit';
 import { routeThroughStops } from '../../services/routeGeometry';
-import { historyTransaction } from '../../store/history';
 import {
   SHAPE_EDIT_EVENT, SHAPE_EDIT_MODE, shapeEditController, type ShapeEditEvent,
 } from './shapeEditMode';
@@ -56,13 +59,10 @@ import {
   isStopPointLayer,
 } from './stopLayerIds';
 import {
-  captureStopDists,
   expandStopCluster,
   isTextEntryTarget,
-  nextShapeEditSnapshot,
   pointerHitsStop,
   shapeMatchesCoords,
-  type ShapeEditSnapshot,
 } from './mapInteractions';
 
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
@@ -112,14 +112,10 @@ export function MapView() {
   const editingStopId = useStore((s) => s.editingStopId);
   const stops = useStore((s) => s.stops);
   const shapes = useStore((s) => s.shapes);
-  const trips = useStore((s) => s.trips);
-  const routes = useStore((s) => s.routes);
 
-  // "{route} · {shape}" label for the edit banner (null → generic fallback).
-  const editingLabel = useMemo(
-    () => shapeEditLabel(editingShapeId, shapes, trips, routes),
-    [editingShapeId, shapes, trips, routes],
-  );
+  // The vertex editor's line-edit session (tool 'vertices'): the draw
+  // buffer's edits land in its draft, never in the feed, until Done.
+  const vertexSession = useStore((s) => (s.lineEdit?.tool === 'vertices' ? s.lineEdit as LineEditSession<'vertices'> : null));
 
   // Popup state
   const [popupStopId, setPopupStopId] = useState<string | null>(null);
@@ -165,10 +161,6 @@ export function MapView() {
   }, [mapMode]);
   // Track the draw feature ID for shape/zone editing
   const editDrawFeatureIdRef = useRef<string | null>(null);
-  // Snapshot of the edited shape's points before editing (for discard). Keyed
-  // by shape id so a re-run of the load effect for the same shape (Simplify,
-  // re-renders) can't overwrite it with already-edited points.
-  const originalShapePointsRef = useRef<ShapeEditSnapshot | null>(null);
   // Snapshot of original flex zone geojson before editing (for discard)
   const originalFlexZoneGeojsonRef = useRef<GeoJSON.FeatureCollection | null>(null);
   // Confirm discard dialog
@@ -374,7 +366,10 @@ export function MapView() {
             setShapeSel((prev) => (prev ? { ...prev, redrawWaypoints: null } : prev));
             return;
           }
-          setShowDiscardConfirm(true);
+          // Nothing edited yet → just leave; otherwise confirm before the
+          // draft is thrown away (the feed is untouched either way).
+          if (useStore.getState().lineEdit?.draft) setShowDiscardConfirm(true);
+          else cancelLineEdit();
           return;
         }
         if (currentMode === 'draw_flex_zone') {
@@ -495,54 +490,40 @@ export function MapView() {
 
   // === Shape editing: Save and Discard ===
 
-  const saveShapeEdit = useCallback(() => {
-    const currentEditingId = useStore.getState().editingShapeId;
-    if (drawRef.current && currentEditingId) {
-      const all = drawRef.current.getAll();
-      if (all.features.length > 0) {
-        const feature = all.features[0];
-        const stored = useStore.getState().shapes.find((s) => s.shape_id === currentEditingId);
-        // Only write when the buffer differs from the store: drags and Simplify
-        // are already committed (and recorded as their own undo step), so an
-        // unconditional rewrite here added a second, no-op undo step.
-        if (
-          feature.geometry.type === 'LineString' &&
-          !(stored && shapeMatchesCoords(stored.points, feature.geometry.coordinates))
-        ) {
-          const coords = feature.geometry.coordinates as number[][];
-          commitShapeGeometry(currentEditingId, coords.map((c) => ({ shape_pt_lat: c[1], shape_pt_lon: c[0] })));
-        }
-      }
-      drawRef.current.deleteAll();
-    }
-    editDrawFeatureIdRef.current = null;
-    originalShapePointsRef.current = null;
-    useStore.getState().setEditingShapeId(null);
-    useStore.getState().setMapMode('select');
+  // The vertex editor runs as a line-edit session (tool 'vertices'):
+  // draw.update writes the session draft, Save commits it as ONE undo step,
+  // Cancel drops it — the feed never sees an unsaved edit.
+  const syncDrawToSession = useCallback(() => {
+    const s = useStore.getState().lineEdit;
+    if (!s || s.tool !== 'vertices' || !drawRef.current) return;
+    const feature = drawRef.current.getAll().features[0];
+    if (!feature || feature.geometry.type !== 'LineString') return;
+    const coords = feature.geometry.coordinates as LineLngLat[];
+    const current = (s as LineEditSession<'vertices'>).params.coords;
+    const same = current
+      ? current.length === coords.length && current.every((c, i) => c[0] === coords[i][0] && c[1] === coords[i][1])
+      : shapeMatchesCoords(s.base, coords);
+    if (!same) setLineEditParams<'vertices'>({ coords: coords.map((c) => [c[0], c[1]] as LineLngLat) });
   }, []);
 
-  const discardShapeEdit = useCallback(() => {
-    const currentEditingId = useStore.getState().editingShapeId;
-    const snapshot = originalShapePointsRef.current;
-    if (currentEditingId && snapshot && snapshot.shapeId === currentEditingId) {
-      // Put back the pre-edit points WITH their original distances, and the
-      // trips' original stop distances, exactly — re-projecting could differ
-      // from the values the feed came with. One undo step.
-      historyTransaction('discard shape edit', () => {
-        useStore.getState().updateShapePoints(currentEditingId, snapshot.points);
-        if (snapshot.stopDists) {
-          useStore.getState().restoreShapeDistances({ shapes: [], stopTimes: snapshot.stopDists });
-        } else {
-          useStore.getState().recalcShapeDistances(currentEditingId);
-        }
-      });
+  const saveShapeEdit = useCallback(() => {
+    // Pick up an edit the draw control made without a draw.update.
+    syncDrawToSession();
+    const r = commitLineEdit();
+    if (!r.ok) {
+      setShapeEditMsg((prev) => ({ text: r.error, nonce: (prev?.nonce ?? 0) + 1 }));
+      return;
     }
+    setShowDiscardConfirm(false);
+  }, [syncDrawToSession]);
+
+  const discardShapeEdit = useCallback(() => {
     shapeEditController.redraw = null;
-    if (drawRef.current) drawRef.current.deleteAll();
-    editDrawFeatureIdRef.current = null;
-    originalShapePointsRef.current = null;
-    useStore.getState().setEditingShapeId(null);
-    useStore.getState().setMapMode('select');
+    if (useStore.getState().lineEdit?.tool === 'vertices') cancelLineEdit();
+    else {
+      useStore.getState().setEditingShapeId(null);
+      useStore.getState().setMapMode('select');
+    }
     setShowDiscardConfirm(false);
   }, []);
 
@@ -713,21 +694,14 @@ export function MapView() {
   // (Re)load a shape into the draw buffer and enter the shape editor mode.
   // Used on entering edit mode and after a Redraw-segment splice (the draw
   // buffer doesn't follow store writes on its own).
-  const loadShapeIntoDraw = useCallback((shapeId: string) => {
+  const loadShapeIntoDraw = useCallback((shapeId: string, coords: LineLngLat[]) => {
     const draw = drawRef.current;
     if (!draw) return;
-    const shape = useStore.getState().shapes.find((s) => s.shape_id === shapeId);
-    if (!shape) return;
     draw.deleteAll();
     const feature: GeoJSON.Feature<GeoJSON.LineString> = {
       type: 'Feature',
       properties: { shape_id: shapeId },
-      geometry: {
-        type: 'LineString',
-        coordinates: [...shape.points]
-          .sort((a, b) => a.shape_pt_sequence - b.shape_pt_sequence)
-          .map((p) => [p.shape_pt_lon, p.shape_pt_lat]),
-      },
+      geometry: { type: 'LineString', coordinates: coords.map((c) => [c[0], c[1]]) },
     };
     const ids = draw.add(feature);
     const featureId = Array.isArray(ids) ? ids[0] : ids;
@@ -738,26 +712,24 @@ export function MapView() {
 
   // Load shape / flex zone into draw when entering the relevant editing mode
   useEffect(() => {
-    // Any mode other than edit_shape ends the shape edit; drop its snapshot so
-    // a later edit of the same shape can't restore stale points on Cancel.
-    if (useStore.getState().mapMode !== 'edit_shape') originalShapePointsRef.current = null;
     if (!drawRef.current) return;
     const currentMode = useStore.getState().mapMode;
     const currentEditingId = useStore.getState().editingShapeId;
     const currentFlexZoneId = useStore.getState().editingFlexZoneId;
 
     if (currentMode === 'edit_shape' && currentEditingId) {
-      const shape = useStore.getState().shapes.find((s) => s.shape_id === currentEditingId);
-      if (!shape) return;
-
-      // Snapshot original points for discard (kept across re-runs for the
-      // same shape; see nextShapeEditSnapshot).
-      const st = useStore.getState();
-      originalShapePointsRef.current = nextShapeEditSnapshot(
-        originalShapePointsRef.current, currentEditingId, shape.points,
-        captureStopDists(currentEditingId, st.trips, st.stopTimes),
-      );
-      loadShapeIntoDraw(currentEditingId);
+      // edit_shape always runs inside a 'vertices' line-edit session; open
+      // one if the mode was entered directly (or the target was switched).
+      const s = useStore.getState().lineEdit;
+      if (!s || s.tool !== 'vertices' || s.target.shapeId !== currentEditingId) {
+        if (!startLineEdit('vertices', currentEditingId)) {
+          useStore.getState().setEditingShapeId(null);
+          useStore.getState().setMapMode('select');
+          return;
+        }
+      }
+      const session = useStore.getState().lineEdit as LineEditSession<'vertices'>;
+      loadShapeIntoDraw(currentEditingId, session.params.coords ?? session.base.map((p) => [p.shape_pt_lon, p.shape_pt_lat] as LineLngLat));
     } else if (currentMode === 'edit_flex_zone' && currentFlexZoneId) {
       const zone = useStore.getState().flexZones.find((z) => z.id === currentFlexZoneId);
       if (!zone || zone.geojson.features.length === 0) return;
@@ -794,9 +766,19 @@ export function MapView() {
       try { drawRef.current.deleteAll(); } catch { /* ignore */ }
       try { drawRef.current.changeMode('simple_select'); } catch { /* ignore */ }
       editDrawFeatureIdRef.current = null;
-      originalShapePointsRef.current = null;
     }
   }, [mapMode, editingShapeId, editingFlexZoneId, loadShapeIntoDraw]);
+
+  // Session ⌘Z / ⇧⌘Z step the vertex draft; the draw buffer doesn't follow
+  // the store on its own, so reload it when the draft and buffer disagree.
+  useEffect(() => {
+    if (!vertexSession || !drawRef.current) return;
+    const want = vertexSession.params.coords ?? vertexSession.base.map((p) => [p.shape_pt_lon, p.shape_pt_lat] as LineLngLat);
+    const f = drawRef.current.getAll().features[0];
+    const have = f && f.geometry.type === 'LineString' ? (f.geometry.coordinates as number[][]) : null;
+    const same = !!have && have.length === want.length && have.every((c, i) => c[0] === want[i][0] && c[1] === want[i][1]);
+    if (!same) loadShapeIntoDraw(vertexSession.target.shapeId, want);
+  }, [vertexSession, loadShapeIntoDraw]);
 
   // Shape-editor selection reports from the draw mode (range, redraw).
   useEffect(() => {
@@ -889,12 +871,9 @@ export function MapView() {
     if (shapeEditController.redraw !== rd || useStore.getState().editingShapeId !== shapeId) return;
     const next = spliceSegment(coords, rd.startIdx, rd.endIdx, path);
     shapeEditController.redraw = null;
-    commitShapeGeometry(
-      shapeId,
-      next.map((c) => ({ shape_pt_lat: c[1], shape_pt_lon: c[0] })),
-      'redraw segment',
-    );
-    loadShapeIntoDraw(shapeId);
+    // Into the session draft (one session step) — the feed changes on Save.
+    setLineEditParams<'vertices'>({ coords: next.map((c) => [c[0], c[1]] as LineLngLat) });
+    loadShapeIntoDraw(shapeId, next);
   }, [loadShapeIntoDraw]);
 
   const deleteSelectedVertices = useCallback(() => {
@@ -1160,14 +1139,13 @@ export function MapView() {
       return;
     }
 
-    if (currentState.mapMode === 'edit_shape' && currentState.editingShapeId) {
+    // Vertex edits update the session draft only (one session step each);
+    // the feed changes on Save / Done.
+    if (currentState.mapMode === 'edit_shape' && currentState.lineEdit?.tool === 'vertices') {
       const feature = e.features[0];
       if (!feature || feature.geometry.type !== 'LineString') return;
       const coords = feature.geometry.coordinates as number[][];
-      commitShapeGeometry(
-        currentState.editingShapeId,
-        coords.map((c) => ({ shape_pt_lat: c[1], shape_pt_lon: c[0] })),
-      );
+      setLineEditParams<'vertices'>({ coords: coords.map((c) => [c[0], c[1]] as LineLngLat) });
     }
   }, []);
 
@@ -1202,7 +1180,10 @@ export function MapView() {
     // Line-edit tools (trim, …): the click only updates the session's
     // draft/preview — the feed changes on Done (services/lineEdit).
     if (currentState.mapMode === 'line_edit') {
-      lineEditMapClick(e.lngLat.lng, e.lngLat.lat);
+      // Pick radius: ~12 px at the current zoom, in metres.
+      const zoom = mapRef.current?.getZoom?.() ?? 14;
+      const mPerPx = (156543.03392 * Math.cos((e.lngLat.lat * Math.PI) / 180)) / 2 ** zoom;
+      lineEditMapClick(e.lngLat.lng, e.lngLat.lat, Math.max(2, 12 * mPerPx));
       return;
     }
 
@@ -1480,33 +1461,10 @@ export function MapView() {
       />
       <DrawingIndicator />
 
-      {/* Shape-edit top banner + inline Save Shape / Cancel buttons. Lives
-          on the map (not the rail) so it's always reachable — closing the
-          rail or switching tabs no longer strands the user. Banner stays
-          beside the buttons in one cluster so the user reads instruction
-          + action together. On narrow viewports the row wraps so all three
-          elements stack vertically and fit within ~350 px. */}
-      {mapMode === 'edit_shape' && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex flex-wrap items-center justify-center gap-2 w-[min(92vw,560px)]">
-          <div className="bg-coral text-white px-4 py-2 rounded-full text-[13px] font-heading font-semibold shadow-md flex items-center gap-2">
-            <div className="w-2 h-2 bg-white rounded-full animate-pulse shrink-0" />
-            <span className="max-[600px]:hidden">{editingLabel ? `Editing ${editingLabel}` : 'Editing Shape'} — Drag vertices · Shift-click for a range · Alt-click to add</span>
-            <span className="min-[601px]:hidden">{editingLabel ? `Editing ${editingLabel}` : 'Editing Shape'}</span>
-          </div>
-          <button
-            onClick={discardShapeEdit}
-            className="px-4 py-2 bg-white text-warm-gray rounded-full text-[13px] font-heading font-bold shadow-md hover:bg-sand transition-colors border border-sand"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={saveShapeEdit}
-            className="px-4 py-2 bg-coral text-white rounded-full text-[13px] font-heading font-bold shadow-md hover:bg-[#d4603a] transition-colors"
-          >
-            Save Shape
-          </button>
-        </div>
-      )}
+      {/* The vertex editor shares the line-edit banner (tool + target,
+          instructions, Cancel / Done, Esc, ⌘Z steps the draft). */}
+      {mapMode === 'edit_shape' && vertexSession && <LineEditBanner session={vertexSession} />}
+      <LineEditReportToast />
 
       {/* Shape-edit selection toolbar. Shows what's selected (a vertex, or a
           Shift-click range with its vertex numbers so you can tell which leg

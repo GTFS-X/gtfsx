@@ -1,19 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store';
-import { applyShapeSimplification, isShapeSharedWithOtherRoute, routeStopsToCopy } from './routePanelHelpers';
+import { isShapeSharedWithOtherRoute, routeStopsToCopy } from './routePanelHelpers';
 import { generateId } from '../../services/idGenerator';
 import { snapToRoadDetailed, pathLengthMeters } from '../../services/snapToRoad';
 import { SnapWarningDialog } from '../map/SnapWarningDialog';
-import { simplifyShapePoints, SIMPLIFY_LEVELS } from '../../services/simplifyShape';
 import { duplicateShapePoints, duplicateShapeRouteLink } from '../../services/shapeHelpers';
 import { deriveRouteShapeIds } from '../../services/routeShapes';
 import { commitShapeGeometry } from '../../services/shapeEdit';
 import { cancelLineEdit, getLineEditTool, startLineEdit } from '../../services/lineEdit';
+import type { LineEditTool } from '../../types/lineEdit';
 import { describeRouteDistanceRecompute, recomputeRouteDistances } from './recomputeRouteDistances';
 import { computeShapePatterns } from '../ui/shapePatterns';
 import { estimateRunSecs, routeAvgSpeedMph, shapeLengthKm } from '../../services/timetableGen';
-import { formatDistance, formatShortDistance, formatSpeed, kmToMeters } from '../../utils/units';
+import { formatDistance, formatSpeed, kmToMeters } from '../../utils/units';
 
 /**
  * Shapes subpanel for the Routes editor. Extracted out of RouteEditor.tsx so
@@ -24,9 +24,10 @@ import { formatDistance, formatShortDistance, formatSpeed, kmToMeters } from '..
  *      with a "both directions have shapes" message once two were drawn).
  *   2. Per-shape Duplicate button — clones points + creates a stub trip
  *      so the new shape immediately appears in the list.
- *   3. Per-shape Trim button — opens the 'trim' line-edit tool
- *      (services/lineEdit): pick the cut point and the side to keep on the
- *      map, preview, then Done/Cancel in the map banner.
+ *   3. Per-shape line tools (services/lineEdit): Edit Shape (vertices),
+ *      Extend, Trim, Reverse, Simplify. Each opens a line-edit session on
+ *      the map — preview, Cancel / Done / Esc, ⌘Z steps the draft — and
+ *      nothing reaches the feed until Done.
  */
 /** Write the window-global handoff flags MapView reads (see
  *  src/types/window.d.ts). Module-level so the component body doesn't mutate
@@ -42,7 +43,7 @@ export function RouteShapesTab() {
     routeStops, addRouteStop,
     selectedRouteId,
     setMapMode, setDrawingRouteId, setDrawingNewRoute,
-    setEditingShapeId, setRouteDetailTab, setStopsPanelShapeId, setStopPlacementDirection,
+    setRouteDetailTab, setStopsPanelShapeId, setStopPlacementDirection,
     addShape, addTrip,
     removeShapeFromRoute, renameShape,
     recalcShapeDistances,
@@ -52,7 +53,7 @@ export function RouteShapesTab() {
     routeStops: s.routeStops, addRouteStop: s.addRouteStop,
     selectedRouteId: s.selectedRouteId,
     setMapMode: s.setMapMode, setDrawingRouteId: s.setDrawingRouteId, setDrawingNewRoute: s.setDrawingNewRoute,
-    setEditingShapeId: s.setEditingShapeId, setRouteDetailTab: s.setRouteDetailTab,
+    setRouteDetailTab: s.setRouteDetailTab,
     setStopsPanelShapeId: s.setStopsPanelShapeId, setStopPlacementDirection: s.setStopPlacementDirection,
     addShape: s.addShape, addTrip: s.addTrip,
     removeShapeFromRoute: s.removeShapeFromRoute, renameShape: s.renameShape,
@@ -72,7 +73,6 @@ export function RouteShapesTab() {
     snappedMeters: number;
   } | null>(null);
   const [confirmDeleteShapeId, setConfirmDeleteShapeId] = useState<string | null>(null);
-  const [simplifyShapeId, setSimplifyShapeId] = useState<string | null>(null);
   const [warnEditShapeId, setWarnEditShapeId] = useState<string | null>(null);
   // Duplicate-shape options popover.
   const [dupPromptShapeId, setDupPromptShapeId] = useState<string | null>(null);
@@ -85,6 +85,9 @@ export function RouteShapesTab() {
 
   const editingShapeId = useStore((s) => s.editingShapeId);
   const unitSystem = useStore((s) => s.unitSystem);
+  // Open a line-edit tool on a shape, in the context of THIS route (a shape
+  // shared by two routes is edited as part of the one in the panel).
+  const openTool = (tool: LineEditTool, shapeId: string) => startLineEdit(tool, shapeId, { routeId: selectedRouteId });
   const mapMode = useStore((s) => s.mapMode);
   const lineEdit = useStore((s) => s.lineEdit);
   // Cross-component handoff: the RoutePopup's "Edit Shape" button writes a
@@ -118,8 +121,7 @@ export function RouteShapesTab() {
       setWarnEditShapeId(shapeId);
       return;
     }
-    setEditingShapeId(shapeId);
-    setMapMode('edit_shape');
+    openTool('vertices', shapeId);
   };
 
   // Jump to the Stops tab focused on this shape (works even for same-direction
@@ -181,8 +183,7 @@ export function RouteShapesTab() {
 
   const handleEditAnywayShape = (shapeId: string) => {
     setWarnEditShapeId(null);
-    setEditingShapeId(shapeId);
-    setMapMode('edit_shape');
+    openTool('vertices', shapeId);
   };
 
   const handleSaveShapeEdit = () => { window.__shapeEditSave?.(); };
@@ -371,13 +372,6 @@ export function RouteShapesTab() {
                         Cancel
                       </button>
                       <button
-                        onClick={() => setSimplifyShapeId(simplifyShapeId === shape!.shape_id ? null : shape!.shape_id)}
-                        className={`px-2 py-1.5 rounded text-[11px] font-semibold transition-colors
-                          ${simplifyShapeId === shape!.shape_id ? 'bg-coral-light text-coral' : 'bg-sand text-brown hover:bg-coral-light hover:text-coral'}`}
-                      >
-                        Simplify
-                      </button>
-                      <button
                         onClick={handleSaveShapeEdit}
                         className="flex-1 px-2 py-1.5 bg-teal text-white rounded text-[11px] font-semibold hover:bg-teal/80 transition-colors"
                       >
@@ -413,15 +407,6 @@ export function RouteShapesTab() {
                         Duplicate
                       </button>
                       <button
-                        onClick={() => startLineEdit('trim', shape!.shape_id)}
-                        disabled={mapMode === 'edit_shape'}
-                        className={`px-2 py-1.5 rounded text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed
-                          ${lineEdit?.tool === 'trim' && lineEdit.target.shapeId === shape!.shape_id ? 'bg-coral-light text-coral' : 'bg-sand text-brown hover:bg-coral-light hover:text-coral'}`}
-                        title="Cut this shape at a point and keep one side (previewed on the map)"
-                      >
-                        Trim
-                      </button>
-                      <button
                         onClick={() => handleResnapShape(shape!.shape_id)}
                         disabled={snappingShapeId === shape!.shape_id}
                         className="px-2 py-1.5 bg-sand text-brown rounded text-[11px] font-semibold hover:bg-coral-light hover:text-coral transition-colors disabled:opacity-50"
@@ -438,6 +423,29 @@ export function RouteShapesTab() {
                     </>
                   )}
                 </div>
+
+                {/* Line tools — each opens a previewed line-edit session on
+                    the map (Cancel / Done / Esc); see services/lineEdit. */}
+                {!(mapMode === 'edit_shape' && editingShapeId === shape!.shape_id) && (
+                  <div className="flex flex-wrap items-center gap-1 px-3 pb-2" data-testid="line-tools">
+                    <span className="text-[10px] font-semibold text-warm-gray uppercase tracking-wide mr-0.5">Line</span>
+                    {LINE_TOOL_BUTTONS.map(({ tool, label, title }) => {
+                      const active = lineEdit?.tool === tool && lineEdit.target.shapeId === shape!.shape_id;
+                      return (
+                        <button
+                          key={tool}
+                          onClick={() => openTool(tool, shape!.shape_id)}
+                          disabled={mapMode === 'edit_shape' || !hasLength}
+                          title={mapMode === 'edit_shape' ? 'Save or cancel the shape being edited first' : title}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed
+                            ${active ? 'bg-coral-light text-coral' : 'bg-sand text-brown hover:bg-coral-light hover:text-coral'}`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Duplicate options — reverse the vertex order (geometry only;
                     the copy keeps the source's direction) and/or copy the
@@ -488,7 +496,7 @@ export function RouteShapesTab() {
                 {/* Active line-edit tool on this shape — mirrors the map
                     banner so the rail also says what's going on and offers
                     a way out. */}
-                {lineEdit && lineEdit.target.shapeId === shape!.shape_id && (
+                {lineEdit && lineEdit.tool !== 'vertices' && lineEdit.target.shapeId === shape!.shape_id && (
                   <div
                     className="mx-3 mb-2 p-2 bg-coral-light border border-coral rounded-lg flex items-center gap-2"
                     data-testid="line-edit-active-note"
@@ -521,55 +529,13 @@ export function RouteShapesTab() {
                       <button
                         onClick={() => {
                           setWarnEditShapeId(null);
-                          setSimplifyShapeId(shape!.shape_id);
+                          openTool('simplify', shape!.shape_id);
                         }}
                         className="flex-1 px-2 py-1.5 bg-coral text-white rounded text-[11px] font-semibold hover:bg-[#d4603a] transition-colors"
                       >
                         Simplify First
                       </button>
                     </div>
-                  </div>
-                )}
-
-                {/* Simplify picker */}
-                {simplifyShapeId === shape!.shape_id && (
-                  <div className="mx-3 mb-2 p-2 bg-cream border border-sand rounded-lg">
-                    <p className="text-[11px] text-dark-brown font-semibold mb-2">
-                      Reduce vertices ({shape!.points.length} pts)
-                    </p>
-                    <div className="flex flex-col gap-1">
-                      {SIMPLIFY_LEVELS.map((level) => {
-                        const preview = simplifyShapePoints(shape!.points, level.tolerance);
-                        return (
-                          <button
-                            key={level.label}
-                            onClick={() => {
-                              // One undo step; Cancel in edit mode restores
-                              // the pre-simplify points (E2E E1).
-                              applyShapeSimplification(shape!.shape_id, preview);
-                              setSimplifyShapeId(null);
-                              setEditingShapeId(null);
-                              setTimeout(() => {
-                                setEditingShapeId(shape!.shape_id);
-                                setMapMode('edit_shape');
-                              }, 50);
-                            }}
-                            className="flex items-center justify-between px-2 py-1.5 bg-sand rounded text-[11px] hover:bg-coral-light hover:text-coral transition-colors"
-                          >
-                            <span className="font-semibold">{level.label}</span>
-                            <span className="text-warm-gray">
-                              ~{formatShortDistance(level.precisionMeters, unitSystem, { roundStep: unitSystem === 'imperial' ? 5 : 1 })} precision → {preview.length} pts
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <button
-                      onClick={() => setSimplifyShapeId(null)}
-                      className="mt-1 w-full text-[10px] text-warm-gray hover:text-dark-brown transition-colors"
-                    >
-                      Cancel
-                    </button>
                   </div>
                 )}
 
@@ -669,3 +635,11 @@ export function RouteShapesTab() {
     </div>
   );
 }
+
+/** The per-shape line-tool row, in the order a planner reaches for them. */
+const LINE_TOOL_BUTTONS: { tool: LineEditTool; label: string; title: string }[] = [
+  { tool: 'extend', label: 'Extend', title: 'Draw new segments from either end (optionally snapped to roads)' },
+  { tool: 'trim', label: 'Trim', title: 'Cut this shape at a point and keep one side' },
+  { tool: 'reverse', label: 'Reverse', title: 'Make this shape run the other way' },
+  { tool: 'simplify', label: 'Simplify', title: 'Remove vertices within a tolerance' },
+];
