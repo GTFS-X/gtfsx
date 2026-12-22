@@ -35,13 +35,19 @@ export function RouteTripsTab() {
 
   if (!route) return null;
 
-  // Open the timetable builder (bottom rail) focused on this route. A route with
-  // no trips lands on the timetable's "Generate service" empty state.
+  // Open the timetable (bottom rail) focused on this route.
   const handleEditTimetable = () => {
     const st = useStore.getState();
     st.selectRoute(route.route_id);
     st.setBottomPanelOpen(true);
     st.setBottomPanelTab('timetable');
+  };
+  // Open the timetable's schedule builder for this route (it absorbs the old
+  // "Generate service"). Re-runnable: on a route with trips it reads them back
+  // and adds or replaces trips in a time window.
+  const handleBuild = () => {
+    handleEditTimetable();
+    useStore.getState().requestTimetableTool('build');
   };
 
   return (
@@ -49,19 +55,25 @@ export function RouteTripsTab() {
       {tripsWithMeta.length === 0 ? (
         <div className="rounded-lg bg-cream p-4 mb-3">
           <p className="text-sm text-warm-gray mb-3">
-            No trips yet. Generate a whole span of service from a start, end, headway and run
-            time — or open the timetable to add trips by hand.
+            No trips yet. Build a schedule from a first departure and a headway; the run time
+            comes from the road network and the return trips are laid out for you.
           </p>
           <button
-            onClick={handleEditTimetable}
+            onClick={handleBuild}
             className="w-full px-4 py-2 bg-coral text-white rounded-lg font-heading font-bold text-sm hover:bg-[#d4603a] transition-colors"
           >
-            ✨ Generate service
+            ✨ Build schedule
           </button>
         </div>
       ) : (
         <>
-        <TripWheelchairBulk routeId={route.route_id} />
+        <button
+          onClick={handleBuild}
+          title="Add trips in a time window (e.g. a morning peak) or replace what runs in it"
+          className="w-full mb-3 px-4 py-2 bg-coral text-white rounded-lg font-heading font-bold text-sm hover:bg-[#d4603a] transition-colors"
+        >
+          ✨ Build schedule… <span className="font-body font-normal text-[12px] opacity-90">add or replace trips</span>
+        </button>
         <div className="rounded-lg border border-sand overflow-x-auto mb-3">
           <table className="w-full text-sm">
             <thead className="bg-cream text-[10px] uppercase tracking-wide text-warm-gray">
@@ -129,6 +141,7 @@ export function RouteTripsTab() {
             </div>
           )}
         </div>
+        <TripWheelchairBulk routeId={route.route_id} />
         </>
       )}
       <button

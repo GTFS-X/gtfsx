@@ -1,5 +1,5 @@
 /**
- * Pure helpers behind the Blocks Gantt's bulk actions (Quick Block / Unblock).
+ * Pure helpers behind the Blocks Gantt's bulk actions (Re-block, formerly Quick Block, / Unblock).
  *
  * Both build the whole next `trips` array in one pass so the caller can commit
  * it with a single `setTrips` (one undo step) instead of one `updateTrip` per

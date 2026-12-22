@@ -107,8 +107,9 @@ function BlockRow({
  *
  * Vehicle-row × time-axis view: each row is a block (the trips one vehicle
  * runs), trip bars coloured by route, layover gaps between them, with a cost
- * header. Drag a trip bar onto another row to reassign its block_id; "Quick
- * Block" auto-chains feasible trips (a transparent greedy heuristic, fully
+ * header. Drag a trip bar onto another row to reassign its block_id; "Re-
+ * block" (formerly Quick Block; same greedy algorithm, now with a minimum
+ * layover and a before/after count)  * Block" auto-chains feasible trips (a transparent greedy heuristic, fully
  * editable); "Unblock" clears the day. Overlaps (a vehicle in two places at
  * once) are flagged red. No optimiser.
  */
@@ -128,6 +129,11 @@ export function BlockGantt() {
   const services = useMemo(() => serviceOptions({ calendars, calendarDates }), [calendars, calendarDates]);
   const [serviceId, setServiceId] = useState<string>(() => services[0]?.serviceId ?? '');
   const [interline, setInterline] = useState(false);
+  // Re-block bar: the old one-click Quick Block now previews first (decision
+  // 2026-12-22 #5). The builder auto-blocks a route after each Build; this is
+  // the whole-day, all-routes action, with interlining and a minimum layover.
+  const [reblockOpen, setReblockOpen] = useState(false);
+  const [reblockLayText, setReblockLayText] = useState<string | null>(null);
   const [costLayover, setCostLayover] = useState(true);
   const [costDeadhead, setCostDeadhead] = useState(true);
   const [reassign, setReassign] = useState<string | null>(null); // trip_id whose menu is open
@@ -248,9 +254,26 @@ export function BlockGantt() {
   // Both bulk actions commit the whole trips array once: one undo step, not
   // one per trip (C2-27). Quick Block also clears a stale block_id from scope
   // trips the builder could not place (no timed stop_times).
-  const handleQuickBlock = () => {
-    const map = buildBlocks(dayFixedTrips, stopTimes, stops, { serviceId: activeService, interline, deadheadSpeedMph: 25 });
-    commitBlockAssignment('quick block', new Set(dayFixedTrips.map((t) => t.trip_id)), map);
+  // Default layover: the largest minimum layover a route on this day was built
+  // with (Route._min_layover_min), else 5 minutes.
+  const defaultReblockLay = useMemo(() => {
+    const ids = new Set(dayFixedTrips.map((t) => t.route_id));
+    const lays = routes.filter((r) => ids.has(r.route_id) && r._min_layover_min != null).map((r) => r._min_layover_min as number);
+    return lays.length ? Math.max(...lays) : 5;
+  }, [dayFixedTrips, routes]);
+  const reblockLay = reblockLayText == null ? defaultReblockLay : Number(reblockLayText);
+  const reblockLayOk = Number.isInteger(reblockLay) && reblockLay >= 0;
+  const reblockMap = useMemo(
+    () => (reblockOpen && reblockLayOk
+      ? buildBlocks(dayFixedTrips, stopTimes, stops, { serviceId: activeService, interline, deadheadSpeedMph: 25, minLayoverSecs: reblockLay * 60 })
+      : null),
+    [reblockOpen, reblockLayOk, dayFixedTrips, stopTimes, stops, activeService, interline, reblockLay],
+  );
+  const reblockVehicles = reblockMap ? new Set(reblockMap.values()).size : null;
+  const handleReblock = () => {
+    if (!reblockMap) return;
+    commitBlockAssignment('re-block', new Set(dayFixedTrips.map((t) => t.trip_id)), reblockMap);
+    setReblockOpen(false);
   };
   const handleUnblock = () => {
     commitBlockAssignment('unblock all', new Set(dayFixedTrips.map((t) => t.trip_id)), new Map());
@@ -327,16 +350,44 @@ export function BlockGantt() {
         >
           {services.map((o) => <option key={o.serviceId} value={o.serviceId}>{o.label}</option>)}
         </select>
-        <button onClick={handleQuickBlock} className="px-3 py-1 rounded-md text-xs font-bold bg-coral text-white hover:bg-[#d4603a] transition-colors whitespace-nowrap">⚡ Quick Block</button>
-        <label className="flex items-center gap-1.5 text-xs text-dark-brown cursor-pointer whitespace-nowrap" title="Allow chaining trips on different routes onto one vehicle">
-          <input type="checkbox" checked={interline} onChange={(e) => setInterline(e.target.checked)} className="accent-coral" /> Interline
-        </label>
+        <button
+          onClick={() => setReblockOpen((v) => !v)}
+          aria-expanded={reblockOpen}
+          title="Re-assign every trip on this day to vehicles (greedy: each trip goes to the earliest-free bus that can make it)"
+          className="px-3 py-1 rounded-md text-xs font-bold bg-coral text-white hover:bg-[#d4603a] transition-colors whitespace-nowrap"
+        >
+          ⚡ Re-block…
+        </button>
         <button onClick={handleUnblock} className="px-3 py-1 rounded-md text-xs font-semibold border-2 border-dashed border-sand text-warm-gray hover:border-red-400 hover:text-red-500 transition-colors whitespace-nowrap">Unblock all</button>
         <span className="flex-1" />
         {overlaps.length > 0 && (
           <span className="text-[11px] font-bold text-red-600 whitespace-nowrap">⚠ {overlaps.length} overlap{overlaps.length === 1 ? '' : 's'}</span>
         )}
       </div>
+
+      {reblockOpen && (
+        <div role="region" aria-label="Re-block" className="shrink-0 flex items-center gap-2 flex-wrap px-3 py-2 bg-coral-light/40 border-b border-sand text-xs text-brown">
+          <span>Re-block all {dayFixedTrips.length} trips on this day, at least</span>
+          <input
+            aria-label="Minimum layover (minutes)"
+            type="number"
+            min={0}
+            value={reblockLayText ?? String(defaultReblockLay)}
+            onChange={(e) => setReblockLayText(e.target.value)}
+            className={`w-[52px] h-[26px] rounded-md border bg-white text-center font-mono text-xs focus:outline-none focus:border-coral ${reblockLayOk ? 'border-sand' : 'border-red-400'}`}
+          />
+          <span>min layover</span>
+          <label className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap" title="Allow chaining trips on different routes onto one vehicle">
+            <input type="checkbox" checked={interline} onChange={(e) => setInterline(e.target.checked)} className="accent-coral" /> Interline routes
+          </label>
+          <span className="font-heading font-bold text-teal">
+            {reblockVehicles == null ? 'Enter a layover of 0 minutes or more.' : `${svcCost?.vehicles ?? 0} → ${reblockVehicles} vehicle${reblockVehicles === 1 ? '' : 's'}`}
+          </span>
+          <span className="flex-1" />
+          <button onClick={() => setReblockOpen(false)} className="px-2.5 py-1 rounded-md text-xs font-semibold text-brown hover:bg-cream">Cancel</button>
+          <button onClick={handleReblock} disabled={!reblockMap} className="px-3 py-1 rounded-md text-xs font-bold bg-coral text-white hover:bg-[#d4603a] disabled:opacity-45">Re-block</button>
+        </div>
+      )}
 
       {/* Cost header */}
       <div className="shrink-0 flex items-center gap-4 px-3 py-2 bg-cream border-b border-sand text-xs overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -405,7 +456,7 @@ export function BlockGantt() {
             {/* Block rows */}
             {rows.length === 0 && (
               <div className="px-4 py-8 text-center text-sm text-warm-gray">
-                No trips on this service day yet. Generate or add trips, then Quick Block them onto vehicles.
+                No trips on this service day yet. Build a schedule in the Timetable (it blocks the route as it goes), or add trips and Re-block.
               </div>
             )}
             {rows.map((row) => {

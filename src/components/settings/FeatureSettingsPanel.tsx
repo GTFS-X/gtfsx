@@ -12,6 +12,7 @@ import type { AppStore } from '../../store';
 import { Modal } from '../ui/Modal';
 import { AuthButton } from '../auth/AuthButton';
 import { UnitsToggle } from '../ui/UnitsToggle';
+import { resolveScheduleEncoding } from '../../services/schedule/scheduleEncoding';
 
 // Human description of the data a feature owns, for the hide-vs-delete prompt.
 function describeData(s: AppStore, f: AdvancedFeature): string {
@@ -114,6 +115,38 @@ export function FeatureSettingsPanel() {
           <UnitsToggle />
         </div>
       </div>
+
+      {/* Feed setting: how the schedule builder writes new service (F31). The
+          builder never asks; it follows this, or the feed. */}
+      {(() => {
+        const enc = resolveScheduleEncoding(s.featureSettings.scheduleEncoding, s.trips, s.frequencies, null);
+        const value = s.featureSettings.scheduleEncoding ?? 'follow';
+        const name = (e: string) => (e === 'frequency' ? 'frequency-based (frequencies.txt)' : 'individual trips');
+        return (
+          <div className="rounded-lg border border-sand bg-white p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <label htmlFor="schedule-encoding" className="font-semibold text-dark-brown">New schedules</label>
+                <p className="mt-1 text-xs text-warm-gray">
+                  How Build schedule writes trips. Individual trips can be blocked onto vehicles and
+                  edited one by one; frequency-based writes one template trip plus a headway window.
+                  This feed uses {name(enc.feedUses)}.
+                </p>
+              </div>
+              <select
+                id="schedule-encoding"
+                value={value}
+                onChange={(e) => s.setScheduleEncoding(e.target.value === 'follow' ? undefined : (e.target.value as 'explicit' | 'frequency'))}
+                className="shrink-0 h-[30px] rounded-md border border-sand bg-white text-xs px-1.5 focus:outline-none focus:border-coral"
+              >
+                <option value="follow">Follow the feed ({enc.feedUses === 'frequency' ? 'frequency-based' : 'individual trips'})</option>
+                <option value="explicit">Individual trips</option>
+                <option value="frequency">Frequency-based</option>
+              </select>
+            </div>
+          </div>
+        );
+      })()}
 
       <p className="text-sm text-warm-gray">
         Turn advanced GTFS features on or off for this feed. Anything off is hidden
