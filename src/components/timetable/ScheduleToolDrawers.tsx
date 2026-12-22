@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { Drawer } from '../ui/Drawer';
 import { formatTimeShort, secondsToGtfsTime } from '../../utils/time';
 import { speedUnit, type UnitSystem } from '../../utils/units';
@@ -75,9 +75,11 @@ export interface RunTimePreview {
 }
 
 export function RunTimeDrawer({
-  scopeLabel, otherDaysCount, otherDaysLabel, lengthM, unitSystem, roadReady, roadFailed, roadMin,
+  scopeLabel, otherDaysCount, otherDaysLabel, lengthM, unitSystem, roadReady, roadFailed, roadMin, currentRunMin,
   getPreview, onApply, onCancel,
 }: {
+  /** Median run time of the trips in scope, minutes — seeds Total minutes. */
+  currentRunMin: number | null;
   /** "12 Weekday Westbound trips" / "4 selected trips". */
   scopeLabel: string;
   /** Same-pattern trips on other day types (opt-in). 0 hides the option. */
@@ -94,7 +96,7 @@ export function RunTimeDrawer({
   onCancel: () => void;
 }) {
   const [method, setMethod] = useState<RunTimeMethod>('road');
-  const [minText, setMinText] = useState('');
+  const [minText, setMinText] = useState(currentRunMin != null ? String(currentRunMin) : '');
   const [speedText, setSpeedText] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   const [otherDays, setOtherDays] = useState(false);
@@ -112,10 +114,6 @@ export function RunTimeDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [method, targetSecs, overwrite, otherDays, roadReady, getPreview],
   );
-  // Seed the minutes field from the current median the first time it is known.
-  useEffect(() => {
-    if (minText === '' && preview?.plan.oldRun) setMinText(String(Math.round(preview.plan.oldRun.median / 60)));
-  }, [preview, minText]);
 
   const plan = preview?.plan;
   const n = plan ? plan.changed.length : 0;

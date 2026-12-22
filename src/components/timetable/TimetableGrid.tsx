@@ -774,6 +774,11 @@ export function TimetableGrid() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [otherDayTrips, services]);
 
+  const scopeRunMedianMin = useMemo(() => {
+    const xs = scopeTrips.map((t) => tripRunSecs(byTrip.get(t.trip_id) ?? [])).filter((x): x is number => x != null).sort((a, b) => a - b);
+    return xs.length ? Math.round(xs[Math.floor(xs.length / 2)] / 60) : null;
+  }, [scopeTrips, byTrip]);
+
   const runTimePlan = useCallback((args: { method: RunTimeMethod; targetSecs: number; overwrite: boolean; otherDays: boolean }): RunTimePlan => {
     const merged: RunTimePlan = { ok: true, rows: new Map(), changed: [], unchanged: [], skippedHandEdited: [], skippedNoTimes: [], oldRun: null, newRun: null };
     const olds: number[] = [];
@@ -1284,6 +1289,7 @@ export function TimetableGrid() {
           roadReady={roadReady}
           roadFailed={roadFailed}
           roadMin={roadMin}
+          currentRunMin={scopeRunMedianMin}
           getPreview={runTimePreview}
           onApply={applyRunTime}
           onCancel={() => setDrawer(null)}
