@@ -337,7 +337,7 @@ Design rationale is preserved in the decisions appendix of the archived
 
 ## 5. Live environment state
 
-**As of 2026-10-09.** Keep this section current when deployed state changes.
+**As of 2026-12-21** (staging); production list as of 2026-10-09 plus dated entries. Keep this section current when deployed state changes.
 
 ### Production — LIVE
 
@@ -767,6 +767,24 @@ Design rationale is preserved in the decisions appendix of the archived
 Work that exists in the repo but is **not** live in production. Delete an entry
 from here when it ships, and fold it into the Production list above.
 
+- **Schedule tools rework** — branch `feat/schedule-builder` (on **staging**, not
+  merged, prod needs Mark's go). Contains `feat/line-edit-tools` and
+  `feat/direction-sync` merged in. Frontend only: no worker route, D1 or
+  migration change. New UI-only fields, stripped on export by the `_` prefix
+  rule: `Trip._hand_edited`, `Route._min_layover_min`; new feed setting
+  `featureSettings.scheduleEncoding` (persisted with the working state like the
+  other feature settings). Code: `src/services/schedule/` (pure planners:
+  `scheduleBuilder`, `runTimeTool`, `tripTools`, `tripIdPattern`,
+  `scheduleEncoding`; store side: `scheduleCommit` — builder commit as ONE
+  `historyTransaction`, single-route auto-block with free `B<n>` ids;
+  `roadEstimateCache` — one Map Matching call per pattern per session),
+  `components/timetable/ScheduleBuilder.tsx`, `ScheduleToolDrawers.tsx`.
+  Removed: `services/runtimes.ts`, `components/timetable/avgSpeedInput.ts`, the
+  Generate / Set run time / Repeat drawers. Blocks: Quick Block → Re-block bar.
+  See REQUIREMENTS §1.5. Before prod: AI-language review of the changed
+  `public/docs` pages, and new hero/inline screenshots for those pages (the
+  existing images still show the old Trip tools row).
+
 - **feed_info editor** — branch `feat/feed-info-editor` (not merged, not deployed). Frontend
   only; no worker route, D1 or migration change. Publisher stays GTFS·X (read-only). The publish path does not rewrite feed_info: the ZIP is rendered client-side by
   `exportGtfsZip` (`buildFeedInfoRow`), and the worker only reads `state.feedInfo` for the
@@ -787,7 +805,23 @@ from here when it ships, and fold it into the Production list above.
   still use; reports selection via a `gtfsx.shapeedit` map event) and
   `shapeRangeEdit.ts` (pure hit-test / range / splice helpers).
 
-### Staging — PARKED (since 2026-05-16)
+### Staging — PARKED (since 2026-05-16); un-parked for a rehearsal 2026-12-21
+
+**Since 2026-12-21 (UTC 2026-12-22 02:32) staging runs `feat/schedule-builder`**
+(`fd45ef7`; worker version `8bdca78b`, bundle `index-Bhxthve-.js`): `origin/main`
+(`c3ee108`) + `feat/line-edit-tools` (`77da303`) + `feat/direction-sync` (`5e3d74d`)
++ the schedule-tools rework (see "Not yet deployed" above). Frontend only; worker
+code is `main`'s; no migration (staging D1 still reports "No migrations to apply"
+at 0032). Built with plain `npm run build` (test Stripe key, correct for staging)
+and deployed with `unset CLOUDFLARE_API_TOKEN && npx wrangler deploy --env staging`
+(OAuth). Verify the bundle with `curl --compressed` (without it the grep sees
+compressed bytes and finds nothing); for a minute after the deploy `/demo` and
+`/editor` alternated between the old and new `index-*.js`, then settled.
+Rollback: `npx wrangler rollback ebf2f52d-dbf0-415d-aee3-f154dcf88b63 --env staging`
+(the 2026-10-15 shift-trips version). Mark's feeds on staging were not touched;
+browser checks used the anonymous `/demo` draft only. Map Matching (the road
+estimate) answers on staging.gtfsx.com but not from a `localhost` dev server.
+
 
 Infra still exists (`gtfs-builder-staging`, `staging[-feeds].gtfsx.com`, separate
 D1/KV/R2) but is **not auto-deployed**. Use as a manual rehearsal env for risky
