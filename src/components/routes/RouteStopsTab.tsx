@@ -1,3 +1,4 @@
+import { setRouteDirection } from '../../services/routeDirection';
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   DndContext,
@@ -150,11 +151,9 @@ export function RouteStopsTab() {
   const setEditingStopId = useStore((s) => s.setEditingStopId);
   const setCreatingStop = useStore((s) => s.setCreatingStop);
   const directionId = useStore((s) => s.stopPlacementDirection);
-  const setDirectionId = useStore((s) => s.setStopPlacementDirection);
   const setStopPlacementShapeId = useStore((s) => s.setStopPlacementShapeId);
   // Store-backed so "Edit Stops" on a shape row can focus a specific shape.
   const selectedPatternShapeId = useStore((s) => s.stopsPanelShapeId);
-  const setSelectedPatternShapeId = useStore((s) => s.setStopsPanelShapeId);
 
   // Distinct shape patterns for this route. At 3+, the two-way Direction
   // toggle can't represent them, so we swap in the shared pattern dropdown
@@ -313,16 +312,14 @@ export function RouteStopsTab() {
             route={route}
             shapes={shapes}
             selectedShapeId={effectiveShapeId}
-            onChange={(p) => {
-              setSelectedPatternShapeId(p.shapeId);
-              if (p.directionId !== directionId) setDirectionId(p.directionId);
-            }}
+            // Shared with the Timetable's direction toggle (services/routeDirection).
+            onChange={(p) => setRouteDirection(routeId, p.directionId, p.shapeId)}
             className="w-full px-2 py-1.5 border border-sand rounded-md text-xs font-semibold bg-cream focus:outline-none focus:border-coral"
           />
         ) : (
           <select
             value={directionId}
-            onChange={(e) => setDirectionId(Number(e.target.value) as 0 | 1)}
+            onChange={(e) => setRouteDirection(routeId, Number(e.target.value) as 0 | 1)}
             className="w-full px-2 py-1.5 border border-sand rounded-md text-xs font-semibold bg-cream focus:outline-none focus:border-coral"
           >
             <option value={0}>{directionName(route, 0)}</option>

@@ -21,6 +21,7 @@ import { undo, redo } from '../../store/history';
 import { redoLineEditStep, undoLineEditStep } from '../../services/lineEdit';
 import { useStore } from '../../store';
 import { trackEditorLoaded } from '../../services/trackBeacon';
+import { restoreRouteDirection } from '../../services/routeDirection';
 
 function useRailKeyboardShortcuts() {
   useEffect(() => {
@@ -65,8 +66,17 @@ function useRailKeyboardShortcuts() {
   }, []);
 }
 
+/** One selected direction per route: when the selected route changes, put the
+ *  Timetable and the Routes › Stops rail on that route's remembered direction
+ *  (or its default), so neither keeps the previous route's stale pick. */
+function useRouteDirectionRestore() {
+  const selectedRouteId = useStore((s) => s.selectedRouteId);
+  useEffect(() => { restoreRouteDirection(selectedRouteId); }, [selectedRouteId]);
+}
+
 export function AppShell() {
   useRailKeyboardShortcuts();
+  useRouteDirectionRestore();
   // The editor shell only mounts on the editor routes (anonymous, demo, or
   // server-backed), so one fire per mount marks an editor session.
   useEffect(() => {

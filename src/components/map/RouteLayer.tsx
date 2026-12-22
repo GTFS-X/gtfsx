@@ -5,7 +5,7 @@ import { lineString } from '@turf/helpers';
 import { useStore } from '../../store';
 import { getArrowColor } from '../../utils/colors';
 import type { LayerProps } from 'react-map-gl/mapbox';
-import { firstTripByShape, routesById } from './routeLayerIndex';
+import { firstTripByShape, routeStopDirectionByShape, routesById } from './routeLayerIndex';
 
 // Ramer–Douglas–Peucker tolerance (degrees, ~20 m) used only when rendering a
 // very large feed zoomed out. Display-only — drops vertices that aren't
@@ -48,6 +48,14 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
   const bottomPanelOpen = useStore((s) => s.bottomPanelOpen);
   const bottomPanelTab = useStore((s) => s.bottomPanelTab);
   const timetableDirectionId = useStore((s) => s.timetableDirectionId);
+  // Direction sync (services/routeDirection.ts): the selected route's picked
+  // direction is spotlit and its other direction dimmed — e.g. after clicking
+  // one direction's line. Split View shows both directions, so there the other
+  // one is only lightly dimmed.
+  const timetableSplitOpen = useStore((s) => s.timetableOppositeOpen);
+  const focusDirection = useStore((s) => (s.selectedRouteId ? s.routeDirections[s.selectedRouteId]?.directionId : undefined));
+  const routeStops = useStore((s) => s.routeStops);
+  const rsDirByShape = useMemo(() => routeStopDirectionByShape(routeStops), [routeStops]);
   const isTimetableEditing = bottomPanelOpen && bottomPanelTab === 'timetable' && !!selectedRouteId;
   // Route › Stops tab + a direction picked → emphasize that direction's
   // shape over the other so the user can see which line they're editing.
@@ -106,7 +114,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
           arrowColor: route ? getArrowColor(route.route_color) : '#555555',
           isSelected,
           isLineEditTarget,
-          direction_id: trip?.direction_id ?? 0,
+          direction_id: trip?.direction_id ?? rsDirByShape.get(shape.shape_id) ?? 0,
           // Route-type filter: dim (don't hide) routes of a filtered-out mode.
           typeDimmed: route ? hiddenTypeSet.has(route.route_type) : false,
         },
@@ -120,7 +128,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
     }).filter((f): f is NonNullable<typeof f> => f !== null);
 
     return { type: 'FeatureCollection' as const, features };
-  }, [shapes, routeById, tripByShape, selectedRouteId, editingShapeId, lineEditShapeId, lineEditHasDraft, mapMode, hiddenRouteIds, hiddenRouteTypes, hiddenShapeIds, simplified]);
+  }, [shapes, routeById, tripByShape, rsDirByShape, selectedRouteId, editingShapeId, lineEditShapeId, lineEditHasDraft, mapMode, hiddenRouteIds, hiddenRouteTypes, hiddenShapeIds, simplified]);
 
   const isEditing = mapMode === 'edit_shape';
   const isLineEditing = !!lineEditShapeId;
@@ -135,6 +143,11 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
   const activeStopShapeMatch: unknown[] = stopPlacementShapeId
     ? ['==', ['get', 'shape_id'], stopPlacementShapeId]
     : ['==', ['get', 'direction_id'], stopPlacementDirection];
+
+  // The selected route's picked direction (false when no pick → whole route lit).
+  const focusMatch: unknown[] = focusDirection == null
+    ? ['get', 'isSelected']
+    : ['all', ['get', 'isSelected'], ['==', ['get', 'direction_id'], focusDirection]];
 
   // Base line styling — dimmed when editing a shape
   const lineStyle: LayerProps = {
@@ -159,7 +172,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
           : isTimetableEditing
             ? ['case',
                 ['all', ['get', 'isSelected'], ['==', ['get', 'direction_id'], timetableDirectionId]], 1,
-                ['get', 'isSelected'], 0.4,
+                ['get', 'isSelected'], timetableSplitOpen ? 0.7 : 0.4,
                 0.2,
               ]
             : isRouteStopsEditing
@@ -169,8 +182,8 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
                   0.2,
                 ]
               : isEditingRoute
-                ? ['case', ['get', 'isSelected'], 1, 0.2]
-                : ['case', ['get', 'isSelected'], 1, 0.7],
+                ? ['case', focusMatch, 1, ['get', 'isSelected'], focusDirection == null ? 1 : 0.35, 0.2]
+                : ['case', focusMatch, 1, ['get', 'isSelected'], focusDirection == null ? 1 : 0.4, 0.7],
       ],
     },
     layout: {
@@ -219,7 +232,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
           : isTimetableEditing
             ? ['case',
                 ['all', ['get', 'isSelected'], ['==', ['get', 'direction_id'], timetableDirectionId]], 1,
-                ['get', 'isSelected'], 0.3,
+                ['get', 'isSelected'], timetableSplitOpen ? 0.7 : 0.3,
                 0.15,
               ]
             : isRouteStopsEditing
@@ -228,7 +241,7 @@ export function RouteLayer({ simplified = false }: { simplified?: boolean }) {
                   ['get', 'isSelected'], 0.25,
                   0.15,
                 ]
-              : ['case', ['get', 'isSelected'], 1, 0.6],
+              : ['case', focusMatch, 1, ['get', 'isSelected'], focusDirection == null ? 1 : 0.3, 0.6],
       ],
     },
   };

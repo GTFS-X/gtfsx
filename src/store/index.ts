@@ -130,6 +130,8 @@ onFeedLoad(() => {
     s.walkshedProfiles = null;
     s.walkshedProfileError = null;
     s.isProfilingWalksheds = false;
+    // Per-route direction picks belong to the old feed's route ids.
+    s.routeDirections = {};
   });
 });
 

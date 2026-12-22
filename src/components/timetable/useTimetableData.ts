@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useStore } from '../../store';
+import { setRouteDirection } from '../../services/routeDirection';
 import { ensureDefaultCalendar } from '../../services/defaultCalendar';
 import { useStopTimesIndex } from '../../hooks/useStopTimesIndex';
 import { computeTimetablePatterns, isNoShapeBucket } from '../ui/shapePatterns';
@@ -38,7 +39,9 @@ export function useTimetableData(scope: PaneScope, syncSelection: boolean) {
   const calendars = useStore((s) => s.calendars);
   const calendarDates = useStore((s) => s.calendarDates);
   const setSelectedShapeId = useStore((s) => s.setTimetableShapeId);
-  const setDirectionId = useStore((s) => s.setTimetableDirectionId);
+  // The route's remembered direction pick (services/routeDirection.ts) — wins
+  // over the earliest-departure default when coming back to a route.
+  const rememberedPick = useStore((s) => (scope.routeId ? s.routeDirections[scope.routeId] : undefined));
   const { byTrip: stopTimesByTrip } = useStopTimesIndex();
 
   const { routeId, directionId, serviceId, shapeId } = scope;
@@ -83,10 +86,14 @@ export function useTimetableData(scope: PaneScope, syncSelection: boolean) {
 
   // The default pattern to land on: prefer one in the earliest-departure
   // direction, else the first pattern.
-  const defaultPattern = useMemo(
-    () => patterns.find((p) => p.directionId === defaultDirection) ?? patterns[0],
-    [patterns, defaultDirection],
-  );
+  const defaultPattern = useMemo(() => {
+    if (rememberedPick) {
+      const remembered = patterns.find((p) => p.shapeId === rememberedPick.shapeId && p.directionId === rememberedPick.directionId)
+        ?? patterns.find((p) => p.directionId === rememberedPick.directionId);
+      if (remembered) return remembered;
+    }
+    return patterns.find((p) => p.directionId === defaultDirection) ?? patterns[0];
+  }, [patterns, defaultDirection, rememberedPick]);
 
   // Main pane: keep the stored shape/direction pointing at a valid pattern.
   useEffect(() => {
@@ -97,8 +104,8 @@ export function useTimetableData(scope: PaneScope, syncSelection: boolean) {
     }
     const current = patterns.find((p) => p.shapeId === shapeId);
     if (!current && defaultPattern) {
-      setSelectedShapeId(defaultPattern.shapeId);
-      if (defaultPattern.directionId !== directionId) setDirectionId(defaultPattern.directionId);
+      // Shared setter, so the Routes › Stops rail lands on the same direction.
+      setRouteDirection(routeId, defaultPattern.directionId, defaultPattern.shapeId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncSelection, routeId, patterns]);
