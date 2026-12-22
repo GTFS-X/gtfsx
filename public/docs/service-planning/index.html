@@ -32,7 +32,7 @@
     "logo": { "@type": "ImageObject", "url": "https://www.gtfsx.com/gtfsx-lockup.svg" }
   },
   "datePublished": "2026-06-18",
-  "dateModified": "2026-06-23",
+  "dateModified": "2026-12-22",
   "mainEntityOfPage": { "@type": "WebPage", "@id": "https://www.gtfsx.com/docs/service-planning/" }
 }
   </script>
@@ -61,16 +61,19 @@
       <h2 id="the-scheduling-rail">The scheduling rail</h2>
       <p>The scheduling tools live in the <strong>bottom rail</strong> that runs along the bottom of the editor, beside the validation and visualization panels. The map stays in the center the whole time, so you can keep the route on screen while you schedule it. Click the <strong>Timetable</strong> tab to generate and edit trips, or the <strong>Blocks</strong> tab to chain those trips onto vehicles; pick a route and service day inside each one. Drag the rail's top edge to give it more height, or use the <strong>maximize</strong> button in the rail header to expand it to the full editor when you need room (the map collapses; click again to restore the split). Variants are forked and compared from the header, not the rail.</p>
 
-      <h2 id="generate-service">Generate a timetable</h2>
-      <p>Drawing a route gives you a shape and stops, but no trips. Rather than hand-entering every departure, open the <strong>Timetable</strong> tab and use the <strong>Generate trips…</strong> tool in the Trip tools row. Set a window (say 06:00 to 22:00), a headway ("a bus every 30 min"), and an end-to-end run time, and GTFS·X lays out evenly-spaced trips for you. A live count ("Creates 33 trips") updates as you type.</p>
-      <figure>
-        <img src="/assets/docs/service-planning-generate.png" alt="The Generate service form in the timetable: run-from and to times, a headway with preset chips, an end-to-end run time pre-filled from the route shape, and a live 'Creates 33 trips' preview." loading="lazy" />
-        <figcaption>Generate trips reads like a sentence, in an inline drawer. The end-to-end run time is pre-filled from the route's shape length, so the common case is just a window plus a headway.</figcaption>
-      </figure>
-      <p>The run time is interpolated across intermediate stops by shape distance, and the first and last stops become timed points. The result is ordinary trips and <code>stop_times</code> you can edit by hand in the grid, copy by service day, or re-time later. Prefer a compact, headway-based feed? Switch the form to <strong>Frequency-based</strong> and it writes one reference trip plus a <code>frequencies.txt</code> window instead of individual trips.</p>
+      <h2 id="generate-service">Build a schedule</h2>
+      <p>Drawing a route gives you a shape and stops, but no trips. Open the <strong>Timetable</strong> tab and click <strong>Build schedule…</strong> (or <strong>Build schedule</strong> in the route's Trips tab). Enter the first departure, a headway ("every 30 min"), and either a last departure or a number of trips. GTFS·X lays out the trips in both directions: each return trip leaves the far terminal after a layover, so one form gives you a whole day of service. Untick the return direction if you only want one.</p>
+      <ul>
+        <li><strong>Run time</strong> is filled in for you. The builder shows the road-network estimate next to the run time of any trips already on the pattern, and uses the existing trips' figure when there is one. You can type total minutes or an average speed. Times between stops follow the road network, rounded to whole minutes.</li>
+        <li><strong>Layover</strong> defaults to the greater of 10% of the round trip or 5 minutes, and the route remembers what you choose.</li>
+        <li><strong>The preview</strong> lists, per direction, how many trips it adds, removes or re-times, plus the buses needed, revenue hours per day and the route's annual cost, before and after. Nothing changes until you apply, and one Undo reverses it.</li>
+        <li><strong>Blocks</strong> are filled in for the route after each build, using the layover you set (untick to skip). If the route shares a vehicle block with another route, the blocks are left alone and the builder says so.</li>
+        <li>Trips are written as individual trips, or as a <code>frequencies.txt</code> window if that's what the feed uses. Change it under <a href="/docs/feature-settings/">Settings</a> › <strong>New schedules</strong>.</li>
+      </ul>
+      <p><strong>Run it again to add or change service.</strong> The builder reads the schedule back from the trips on screen. To add a morning peak, run it for 06:30&ndash;08:30 every 15 minutes: trips outside that window are never touched, and inside it you choose <strong>Add alongside existing trips</strong> (departures that already run aren't duplicated) or <strong>Replace trips in this window</strong>. Trips you've typed into by hand are kept and counted unless you tick the box to replace them too.</p>
 
       <h2 id="running-times">Set running times</h2>
-      <p>Once trips exist, <strong>Running time</strong> (in the timetable toolbar) sets the scheduled end-to-end run time for the whole pattern. Apply it and every trip on the pattern is re-timed to match, while each trip keeps its own start time, so your headways stay exactly as they were. Intermediate stops are re-interpolated. This is the quick way to push a realistic running time through a generated timetable, or to stretch the schedule for a season with heavier traffic.</p>
+      <p>Once trips exist, <strong>Run time</strong> in the timetable's Trip tools re-times the trips on screen (or the ones you've ticked) from the road network, a total in minutes, or an average speed. Each trip keeps its start time, so headways stay as they were. See <a href="/docs/timetables-and-trips/#estimate-times">Run time</a>.</p>
 
       <h2 id="vehicle-blocking">Block trips onto vehicles</h2>
       <p>The <strong>Blocks</strong> tab is a vehicle-by-time chart: one row per vehicle (block), trip bars colored by route, the gaps between them labeled as layover, and dotted connectors where a vehicle deadheads between two stops. Columns on the left show each block's platform hours and its pull-out and pull-in times.</p>
@@ -78,7 +81,7 @@
         <img src="/assets/docs/service-planning-blocks.png" alt="The Blocks tab in the bottom rail: a vehicle-row by time-axis Gantt with trip bars colored by route, layover gaps labeled in minutes, and a cost header showing vehicles, peak-in-service, and daily and annual cost split into service, layover, and deadhead hours." loading="lazy" />
         <figcaption>The Blocks tab on the Sunny Valley feed. The header tracks vehicles, peak vehicles in service, and the daily and annual cost broken into service, layover, and deadhead hours.</figcaption>
       </figure>
-      <p><strong>Quick Block</strong> auto-chains feasible trips onto as few vehicles as possible with a transparent greedy rule: it appends each trip to the earliest-finishing vehicle that can still reach the trip's start in time and without sitting idle too long, opening a new vehicle only when none fits. Turn on <strong>Interline</strong> to allow chaining across different routes; leave it off to keep each vehicle on one route. <strong>Unblock all</strong> clears the day. Everything Quick Block produces is editable: drag a trip bar onto another vehicle (or click it and pick one) to reassign it. If two trips on the same vehicle would overlap, GTFS·X flags them in red and counts them in the toolbar, because one bus can't run two trips at once.</p>
+      <p>Building a schedule blocks that route for you. To block a whole day, click <strong>Re-block…</strong>: set the minimum layover and whether to <strong>interline</strong>, check the vehicle count before and after, and apply. It chains trips onto as few vehicles as possible with a transparent greedy rule: it appends each trip to the earliest-finishing vehicle that can still reach the trip's start in time and without sitting idle too long, opening a new vehicle only when none fits. Interlining allows chaining across different routes; leave it off to keep each vehicle on one route. <strong>Unblock all</strong> clears the day. Everything Re-block produces is editable: drag a trip bar onto another vehicle (or click it and pick one) to reassign it. If two trips on the same vehicle would overlap, GTFS·X flags them in red and counts them in the toolbar, because one bus can't run two trips at once.</p>
       <p>The cost header upgrades the flat deadhead multiplier used elsewhere to real, block-derived numbers: service hours from the trips, layover hours from the in-block gaps, and deadhead hours from the distance a vehicle repositions between trips. Toggle <strong>Cost layover</strong> and <strong>Cost deadhead</strong> to see how each affects the total. Block overlaps also surface as a warning in the pre-publish validation, so an infeasible block can't slip into a published feed.</p>
 
       <h2 id="variants">Variants and baseline comparison</h2>
@@ -91,7 +94,7 @@
       <p>Variants are distinct from <a href="/docs/scenario-analysis/">route visibility</a>, which only hides and shows existing routes to scope the analysis panels. Variants carry real, independent edits and a computed cost comparison.</p>
 
       <h2 id="whats-not-here">What this is not</h2>
-      <p>This is good-enough planning for a small agency, not an optimization suite. There is no solver: generated headways are even, Quick Block is a greedy heuristic you edit, and running times are entered by hand (no AVL). Crew scheduling and runcutting are out of scope. If you need those, GTFS·X hands a clean, valid feed to the tool that does.</p>
+      <p>This is good-enough planning for a small agency, not an optimization suite. There is no solver: built headways are even, blocking is a greedy heuristic you edit, and running times come from the road network or your own numbers (no AVL). Crew scheduling and runcutting are out of scope. If you need those, GTFS·X hands a clean, valid feed to the tool that does.</p>
 
       <div class="see-also">
         <h2>See also</h2>

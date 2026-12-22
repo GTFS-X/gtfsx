@@ -106,7 +106,7 @@
       <ul>
         <li><strong>A new shape with no stops or trips yet</strong> is grouped under direction 0 if nothing on the route is in direction 0 yet, and under direction 1 otherwise. So on a new route, the first shape you draw lands in direction 0 and the second in direction 1, the common out-and-back. This only decides where the shape's first stops and trips go; nothing is stored on the shape or written to <code>shapes.txt</code>.</li>
         <li><strong>Stops</strong> you add to a shape (route <strong>Stops</strong> tab, pick the shape in the <strong>Direction</strong> menu, then add stops) are saved with that shape's direction.</li>
-        <li><strong>Trips</strong> get their <code>direction_id</code> from the shape selected in the <a href="/docs/timetables-and-trips/#patterns">timetable</a> when they're created: <strong>+ Add trip</strong>, <strong>Generate service</strong>, repeating a trip, and <strong>Duplicate trip</strong> all use it. Once a shape has trips, their <code>direction_id</code> is the direction the editor shows for that shape everywhere.</li>
+        <li><strong>Trips</strong> get their <code>direction_id</code> from the shape selected in the <a href="/docs/timetables-and-trips/#patterns">timetable</a> when they're created: <strong>+ Add trip</strong>, <strong>Build schedule</strong> (whose return trips take the opposite direction) and <strong>Copy</strong> all use it. Once a shape has trips, their <code>direction_id</code> is the direction the editor shows for that shape everywhere.</li>
         <li><strong>Imported feeds</strong> keep the <code>direction_id</code> already on their trips.</li>
       </ul>
       <p>To change direction:</p>
