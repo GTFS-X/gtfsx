@@ -49,25 +49,20 @@ test('quick start: agency through export produces a valid GTFS zip', async ({ pa
   await placeStopsOnMap(page, 3);
   await expect(page.getByText(/stops \(\d+\)/i)).toBeVisible();
 
-  // 6. Trips tab -> open the timetable editor -> generate trips. The right-rail
-  // Trips tab's shortcut ("✨ Generate service" / "Open timetable editor") opens
-  // the bottom-panel timetable; the timetable itself then uses the refreshed UI:
-  // a "Generate trips…" tool (and an empty-state "Generate trips" CTA) that opens
-  // an inline drawer — no longer a modal.
+  // 6. Trips tab -> Build schedule. The right-rail Trips tab's "Build schedule"
+  // opens the bottom-panel timetable with the schedule builder (an inline
+  // region, not a modal) already open.
   await openRouteTab(page, /^trips$/i);
-  await page.getByRole('button', { name: /generate service|open timetable editor/i }).first().click();
-  // In the bottom panel, both the Trip-tools "Generate trips…" button and the
-  // empty-state "Generate trips" CTA open the same inline drawer — either match.
-  const bottomPanel = page.getByTestId('bottom-panel');
-  await bottomPanel.getByRole('button', { name: /generate trips/i }).first().click();
-  // The bulk-tool form is an inline drawer (a labelled region), not a Radix
-  // dialog, so assert it by its accessible name rather than role=dialog.
-  const generateDrawer = page.getByRole('region', { name: /generate trips/i });
-  await expect(generateDrawer).toBeVisible();
-  // The drawer's primary action is "Generate N trips"; commit it.
-  const generateButton = generateDrawer.getByRole('button', { name: /generate .*trip/i });
-  await expect(generateButton).toBeEnabled();
-  await generateButton.click();
+  await page.getByRole('button', { name: /build schedule/i }).first().click();
+  const builder = page.getByRole('region', { name: /build schedule/i });
+  await expect(builder).toBeVisible();
+  // The road-network estimate needs Mapbox, which CI may not reach; type the
+  // run time so the flow doesn't depend on it.
+  const runTime = builder.getByLabel(/run time \(minutes\)/i).first();
+  await runTime.fill('20');
+  const buildButton = builder.getByRole('button', { name: /^build \d+ trips?$/i });
+  await expect(buildButton).toBeEnabled();
+  await buildButton.click();
   // Trips exist now — the tab label picks up a count ("Trips 33"), so match
   // it as a substring rather than the exact pre-generation name.
   await openRouteTab(page, /trips/i);
