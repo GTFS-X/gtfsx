@@ -1,6 +1,8 @@
 // Map layer-id contracts and MapView's mocked-map handlers (bug review B6):
 // C1-03 cluster click source id, C1-10 drag hit-test on clustered feeds,
-// C1-11 demand-dots beforeId, C1-05 Esc guard, C1-08 shape-edit snapshot.
+// C1-11 demand-dots beforeId, C1-05 Esc guard.
+// (C1-08's Cancel snapshot is gone: the vertex editor works in a line-edit
+// draft, so Cancel has nothing to restore — see lineEditTools.test.tsx.)
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -14,10 +16,8 @@ import {
 import {
   expandStopCluster,
   isTextEntryTarget,
-  nextShapeEditSnapshot,
   pointerHitsStop,
 } from '../mapInteractions';
-import type { ShapePoint } from '../../../types/gtfs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (f: string) => readFileSync(join(here, '..', f), 'utf8');
@@ -67,31 +67,6 @@ describe('C1-10: drag hit-test on a clustered feed', () => {
     const queryRenderedFeatures = vi.fn(() => []);
     expect(pointerHitsStop({ getLayer: () => undefined, queryRenderedFeatures }, [0, 0], 'S1')).toBe(false);
     expect(queryRenderedFeatures).not.toHaveBeenCalled();
-  });
-});
-
-describe('C1-08: shape-edit Cancel snapshot', () => {
-  const pts = (lat: number): ShapePoint[] => [
-    { shape_pt_lat: lat, shape_pt_lon: -111, shape_pt_sequence: 0, shape_dist_traveled: 0 },
-  ];
-
-  it('a re-run for the same shape (Simplify: id null → same id) keeps the pre-edit points', () => {
-    const first = nextShapeEditSnapshot(null, 'A', pts(45));
-    const again = nextShapeEditSnapshot(first, 'A', pts(46)); // already-edited points
-    expect(again).toBe(first);
-    expect(again.points[0].shape_pt_lat).toBe(45);
-  });
-
-  it('a different shape takes its own snapshot, deep-copied', () => {
-    const live = pts(47);
-    const snap = nextShapeEditSnapshot(nextShapeEditSnapshot(null, 'A', pts(45)), 'B', live);
-    expect(snap.shapeId).toBe('B');
-    live[0].shape_pt_lat = 0;
-    expect(snap.points[0].shape_pt_lat).toBe(47);
-  });
-
-  it('MapView only restores a snapshot that belongs to the shape being edited', () => {
-    expect(src('MapView.tsx')).toContain('snapshot.shapeId === currentEditingId');
   });
 });
 

@@ -3,6 +3,11 @@ import type { SidebarSection, BottomPanelTab, MapMode, StopPlacementMode, RouteD
 import type { ProIntentAction } from '../services/proIntent';
 import type { LineEditSession } from '../types/lineEdit';
 
+/** Map mode a line-edit session runs in: the vertex editor reuses edit_shape
+ *  (mapbox-gl-draw's shapeEditMode drives it); every other tool is line_edit. */
+export const lineEditMapMode = (s: Pick<LineEditSession, 'tool'>): MapMode =>
+  s.tool === 'vertices' ? 'edit_shape' : 'line_edit';
+
 /** How per-trip actions (interpolate / estimate / duplicate / apply-to-all /
  *  delete) present in the timetable grid's actions column. */
 export type TimetableRowActionStyle = 'menu' | 'strip' | 'flyout';
@@ -75,8 +80,9 @@ export interface UISlice {
   editingRouteId: string | null;
   editingShapeId: string | null;
   /** Active line-edit session (types/lineEdit.ts). Non-null only while
-   *  mapMode === 'line_edit' — setMapMode (and every other path that leaves
-   *  the mode) clears it. UI state only: never in history or persistence, so
+   *  mapMode is the session's mode — 'line_edit', or 'edit_shape' for the
+   *  vertex editor (lineEditMapMode) — setMapMode (and every other path that
+   *  leaves the mode) clears it. UI state only: never in history or persistence, so
    *  a session can't change the feed until services/lineEdit commits it. */
   lineEdit: LineEditSession | null;
   editingFlexZoneId: string | null;
@@ -345,12 +351,24 @@ export const createUISlice: StateCreator<UISlice, [['zustand/immer', never]], []
   setBottomPanelTab: (tab) => set((state) => { state.bottomPanelTab = tab; }),
   setMapMode: (mode) => set((state) => {
     state.mapMode = mode;
-    if (mode !== 'line_edit') state.lineEdit = null;
+    if (state.lineEdit && mode !== lineEditMapMode(state.lineEdit)) {
+      if (state.lineEdit.tool === 'vertices') state.editingShapeId = null;
+      state.lineEdit = null;
+    }
   }),
   setLineEdit: (session) => set((state) => {
+    const prev = state.lineEdit;
     state.lineEdit = session;
-    if (session) state.mapMode = 'line_edit';
-    else if (state.mapMode === 'line_edit') state.mapMode = 'select';
+    if (session) {
+      state.mapMode = lineEditMapMode(session);
+      // The vertex editor runs the edit_shape draw machinery, which keys off
+      // editingShapeId.
+      if (session.tool === 'vertices') state.editingShapeId = session.target.shapeId;
+      else if (prev?.tool === 'vertices') state.editingShapeId = null;
+    } else if (prev) {
+      if (state.mapMode === lineEditMapMode(prev)) state.mapMode = 'select';
+      if (prev.tool === 'vertices') state.editingShapeId = null;
+    }
   }),
   setStopPlacementMode: (mode) => set((state) => { state.stopPlacementMode = mode; }),
   setStopPlacementDirection: (dir) => set((state) => { state.stopPlacementDirection = dir; }),

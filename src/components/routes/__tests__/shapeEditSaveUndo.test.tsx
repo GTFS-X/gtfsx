@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-// E1 follow-up: Route › Shapes › Simplify then Save took TWO Ctrl+Z to get the
-// original shape back. Simplify commits its points (one "Simplify shape" step),
-// and Save then rewrote the same points from the draw buffer, recording a
-// second, no-op "reshape route" step on top. Vertex drags have the same shape:
-// each drag is committed by draw.update, then Save rewrote it again.
+// Route › Shapes › Edit Shape runs the vertex editor inside a line-edit
+// session (tool 'vertices'): drags, inserts, deletes and Redraw segment edit
+// the session DRAFT, never the feed. Save / Done commits it as ONE undo step;
+// Cancel drops it with the feed byte-identical and no history entry; ⌘Z while
+// editing steps the draft and the draw buffer follows.
+//
+// (Before: every drag was committed to the feed as it happened and Cancel
+// wrote the original back — two writes and an undo entry for "nothing".)
 //
 // Rendered end to end: RouteShapesTab drives the edit session (Edit Shape,
-// Simplify, Save, Cancel) and MapView owns the save/discard path. Only the
+// Save, Cancel) and MapView owns the draw buffer and the save/discard path. Only the
 // map canvas and the mapbox-gl-draw control are faked: the draw stub keeps
 // the feature MapView loads into it and reports it back on getAll(), as the
 // real control does.
@@ -16,7 +19,9 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { resetStore, store } from '../../../test-utils/store';
-import { historyDepths, undo, resetHistory, COALESCE_WINDOW_MS } from '../../../store/history';
+import { historyDepths, undo, resetHistory } from '../../../store/history';
+import { DATA_KEYS } from '../../../store/persistedKeys';
+import { undoLineEditStep } from '../../../services/lineEdit';
 import type { Route, Shape, ShapePoint, Trip } from '../../../types/gtfs';
 
 type Feature = GeoJSON.Feature<GeoJSON.LineString>;
@@ -59,7 +64,6 @@ vi.mock('../../map/DrawControl', () => ({
 import { RouteShapesTab } from '../RouteShapesTab';
 import { MapView } from '../../map/MapView';
 
-// A zig-zag the Heavy level reduces to its two endpoints.
 const ORIGINAL: ShapePoint[] = Array.from({ length: 9 }, (_, i) => ({
   shape_pt_lat: 45 + i * 0.001,
   shape_pt_lon: -111 + (i % 2) * 0.00001,
@@ -69,6 +73,11 @@ const ORIGINAL: ShapePoint[] = Array.from({ length: 9 }, (_, i) => ({
 
 const points = () => store().shapes.find((s) => s.shape_id === 'SH')!.points;
 const coords = (pts: ShapePoint[]) => pts.map((p) => [p.shape_pt_lon, p.shape_pt_lat]);
+const feedBytes = () => {
+  const st = store() as unknown as Record<string, unknown>;
+  return JSON.stringify(DATA_KEYS.map((k) => [k, st[k]]));
+};
+const bufferCoords = () => (draw.features[0] as Feature).geometry.coordinates;
 
 beforeEach(() => {
   draw.features = [];
@@ -82,81 +91,93 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); });
 
-// MapView has its own Save/Cancel bar while editing; drive the tab's buttons.
+// MapView has its own Cancel/Done banner while editing; drive the tab's buttons.
 const tab = () => within(screen.getByRole('region', { name: 'shapes tab' }));
 
 function renderEditor() {
   render(<><MapView /><section aria-label="shapes tab"><RouteShapesTab /></section></>);
 }
 
-async function simplifyHeavy(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
-  expect(store().mapMode).toBe('edit_shape');
-  await user.click(tab().getByRole('button', { name: 'Simplify' }));
-  await user.click(tab().getByRole('button', { name: /^Heavy/ }));
-  // The picker re-enters edit mode after a 50 ms tick; MapView then loads the
-  // simplified line into the draw buffer.
-  await vi.waitFor(() => {
-    expect(store().mapMode).toBe('edit_shape');
-    expect(store().editingShapeId).toBe('SH');
-    expect(tab().getByRole('button', { name: 'Save' })).toBeInTheDocument();
-  });
-  expect(points().length).toBeLessThan(ORIGINAL.length);
-  expect((draw.features[0] as Feature).geometry.coordinates).toEqual(coords(points()));
+/** The draw control reports a drag of vertex i by dLon. */
+function drag(i: number, dLon: number) {
+  const moved = coords(ORIGINAL).map((c, k) => (k === i ? [c[0] + dLon, c[1]] : c));
+  draw.features = [{ ...(draw.features[0] as Feature), geometry: { type: 'LineString', coordinates: moved } }];
+  act(() => draw.onUpdate!({ features: draw.features }));
+  return moved;
 }
 
-describe('Route › Shapes edit session undo (E1 follow-up)', () => {
-  it('Simplify then Save is ONE undo step back to the original shape', async () => {
+describe('Route › Shapes vertex editor works in a line-edit draft', () => {
+  it('Edit Shape opens a vertices session on the shape and loads it into the draw buffer', async () => {
     const user = userEvent.setup();
     renderEditor();
-    await simplifyHeavy(user);
-    const simplified = points();
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    expect(store().mapMode).toBe('edit_shape');
+    expect(store().lineEdit?.tool).toBe('vertices');
+    expect(store().lineEdit?.target.shapeId).toBe('SH');
+    expect(bufferCoords()).toEqual(coords(ORIGINAL));
+    expect(screen.getByTestId('line-edit-title')).toHaveTextContent('Edit shape: 1 ·');
+  });
+
+  it('a drag changes only the draft; Save is ONE undo step; undo restores the original', async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const before = feedBytes();
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    drag(4, 0.0005);
+    expect(feedBytes()).toBe(before); // previewing never writes
+    expect(historyDepths().undo).toBe(0);
+    expect(store().lineEdit?.draft?.[4].shape_pt_lon).toBeCloseTo(ORIGINAL[4].shape_pt_lon + 0.0005, 9);
 
     await user.click(tab().getByRole('button', { name: 'Save' }));
     expect(store().mapMode).toBe('select');
-    expect(points()).toEqual(simplified);
+    expect(store().lineEdit).toBeNull();
+    expect(points()[4].shape_pt_lon).toBeCloseTo(ORIGINAL[4].shape_pt_lon + 0.0005, 9);
     expect(historyDepths().undo).toBe(1);
 
     act(() => { undo(); });
-    expect(points()).toEqual(ORIGINAL);
+    expect(feedBytes()).toBe(before);
   });
 
-  it('Simplify then Cancel restores the original shape', async () => {
+  it('acceptance: move a vertex, undo, cancel — the feed is unchanged and nothing entered history', async () => {
     const user = userEvent.setup();
     renderEditor();
-    await simplifyHeavy(user);
+    const before = feedBytes();
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    drag(2, 0.001);
+    act(() => { undoLineEditStep(); }); // ⌘Z while editing steps the draft
+    expect(store().lineEdit?.draft).toBeNull();
+    expect(bufferCoords()).toEqual(coords(ORIGINAL)); // the draw buffer follows
+    drag(6, -0.001);
+
     await user.click(tab().getByRole('button', { name: 'Cancel' }));
     expect(store().mapMode).toBe('select');
-    // Discard re-measures shape_dist_traveled, so compare the geometry.
-    expect(coords(points())).toEqual(coords(ORIGINAL));
+    expect(store().editingShapeId).toBeNull();
+    expect(feedBytes()).toBe(before);
+    expect(historyDepths().undo).toBe(0);
   });
 
-  it('a vertex drag then Save is ONE undo step', async () => {
+  it('the map banner Cancel also discards; Done with no edit closes without a history entry', async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    const before = feedBytes();
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    drag(3, 0.001);
+    const banner = within(screen.getByTestId('line-edit-banner'));
+    await user.click(banner.getByRole('button', { name: 'Cancel' }));
+    expect(feedBytes()).toBe(before);
+
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    await user.click(within(screen.getByTestId('line-edit-banner')).getByRole('button', { name: 'Done' }));
+    expect(store().mapMode).toBe('select');
+    expect(feedBytes()).toBe(before);
+    expect(historyDepths().undo).toBe(0);
+  });
+
+  it('Save still commits a buffer edit the session never saw', async () => {
     const user = userEvent.setup();
     renderEditor();
     await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
-    expect(draw.features).toHaveLength(1);
-
-    // Drag vertex 4 (the draw control reports the whole line on draw.update).
-    const dragged = coords(ORIGINAL).map((c, i) => (i === 4 ? [c[0] + 0.0005, c[1]] : c));
-    draw.features = [{ ...(draw.features[0] as Feature), geometry: { type: 'LineString', coordinates: dragged } }];
-    act(() => draw.onUpdate!({ features: draw.features }));
-    expect(points()[4].shape_pt_lon).toBeCloseTo(ORIGINAL[4].shape_pt_lon + 0.0005, 9);
-
-    // Save well after the drag, outside the coalescing window.
-    await new Promise((r) => setTimeout(r, COALESCE_WINDOW_MS + 50));
-    await user.click(tab().getByRole('button', { name: 'Save' }));
-    expect(historyDepths().undo).toBe(1);
-
-    act(() => { undo(); });
-    expect(points()).toEqual(ORIGINAL);
-  });
-
-  it('Save still commits a buffer that differs from the store', async () => {
-    const user = userEvent.setup();
-    renderEditor();
-    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
-    // An edit the store never saw (no draw.update): Save must write it.
+    // An edit with no draw.update: Save must pick it up from the buffer.
     const moved = coords(ORIGINAL).map((c, i) => (i === 0 ? [c[0], c[1] - 0.001] : c));
     draw.features = [{ ...(draw.features[0] as Feature), geometry: { type: 'LineString', coordinates: moved } }];
     await user.click(tab().getByRole('button', { name: 'Save' }));
@@ -165,8 +186,7 @@ describe('Route › Shapes edit session undo (E1 follow-up)', () => {
     expect(points()).toEqual(ORIGINAL);
   });
 
-  it('a drag recomputes stop distances; Cancel restores the feed\'s original values exactly', async () => {
-    // Stops on the shape with the feed's own (slightly idiosyncratic) values.
+  it('stop distances: untouched while dragging, re-measured on Save, exactly the feed values after Cancel', async () => {
     const original = [0, 333.3, 888.8];
     act(() => {
       store().setStops([
@@ -182,18 +202,41 @@ describe('Route › Shapes edit session undo (E1 follow-up)', () => {
     const dists = () => store().stopTimes.map((r) => r.shape_dist_traveled);
     const user = userEvent.setup();
     renderEditor();
-    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
 
-    // Drag the first vertex 0.002° south: every stop distance grows by ~222 m.
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
     const dragged = coords(ORIGINAL).map((c, i) => (i === 0 ? [c[0], c[1] - 0.002] : c));
     draw.features = [{ ...(draw.features[0] as Feature), geometry: { type: 'LineString', coordinates: dragged } }];
     act(() => draw.onUpdate!({ features: draw.features }));
-    expect(dists()[2]! - dists()[1]!).toBeCloseTo(5 * (dists()[1]! - dists()[0]!) / 3, -1);
-    expect(dists()[0]!).toBeGreaterThan(200);
-    expect(historyDepths().undo).toBe(1);
-
+    expect(dists()).toEqual(original);
     await user.click(tab().getByRole('button', { name: 'Cancel' }));
     expect(dists()).toEqual(original);
     expect(points()).toEqual(ORIGINAL);
+
+    // Same drag, then Save: the first vertex moved 0.002° south, so every stop
+    // distance grows by ~222 m.
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    draw.features = [{ ...(draw.features[0] as Feature), geometry: { type: 'LineString', coordinates: dragged } }];
+    act(() => draw.onUpdate!({ features: draw.features }));
+    await user.click(tab().getByRole('button', { name: 'Save' }));
+    expect(dists()[0]!).toBeGreaterThan(200);
+    expect(historyDepths().undo).toBe(1);
+    act(() => { undo(); });
+    expect(dists()).toEqual(original);
+  });
+
+  it('"Simplify First" on a dense shape opens the Simplify tool instead of committing anything', async () => {
+    const dense: ShapePoint[] = Array.from({ length: 120 }, (_, i) => ({
+      shape_pt_lat: 45 + i * 0.0001, shape_pt_lon: -111 + (i % 2) * 0.000001, shape_pt_sequence: i, shape_dist_traveled: i * 11,
+    }));
+    act(() => { store().setShapes([{ shape_id: 'SH', points: dense } as Shape]); });
+    resetHistory();
+    const before = feedBytes();
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(tab().getByRole('button', { name: 'Edit Shape' }));
+    await user.click(tab().getByRole('button', { name: 'Simplify First' }));
+    expect(store().lineEdit?.tool).toBe('simplify');
+    expect(store().lineEdit!.draft!.length).toBeLessThan(dense.length);
+    expect(feedBytes()).toBe(before);
   });
 });
